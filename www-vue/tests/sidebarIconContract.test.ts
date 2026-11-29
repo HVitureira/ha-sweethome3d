@@ -66,6 +66,7 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
     const iconWithMethod = {
       tagName: 'HA-ICON',
       icon: `${prefix}:${iconName}`,
+      _legacy: true,
       _loadIcon() {
         loadIconCalled += 1
       },
@@ -119,7 +120,7 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
       requestAnimationFrame: (fn: () => void) => {
         rafCallback = fn
       },
-      setTimeout,
+      setTimeout: () => 0,
     }
 
     vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
@@ -160,10 +161,110 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
 
     // Shadow DOM late-load refresh nudge works for both _loadIcon() and async Lit reset fallback
     expect(loadIconCalled).toBe(1)
-    expect(iconFallback.icon).toBe('')
+    expect(iconWithMethod._legacy).toBe(false)
+    expect(iconFallback.icon).toBe('mdi:blank')
     expect(rafCallback).toBeTypeOf('function')
     rafCallback!()
     expect(iconFallback.icon).toBe(`${prefix}:${iconName}`)
+  })
+
+  it('clears HA ha-icon _legacy=true latch when custom icon module loads after sidebar mount', async () => {
+    const [prefix, iconName] = panelIcon!.split(':')
+    const code = fs.readFileSync(ICON_JS, 'utf-8')
+
+    // Faithful replica of home-assistant/frontend src/components/ha-icon.ts:
+    // If _loadIcon() ran before window.customIcons[prefix] existed, _legacy latches to true
+    // and _loadIcon() returns early on custom icons without resetting _legacy = false.
+    const windowObj: Record<string, any> = {}
+    const makeHaIcon = (exposePrivates: boolean) => {
+      let currentIcon = `${prefix}:${iconName}`
+      let legacy = true // already latched true from initial sidebar mount
+      let resolvedPath: string | undefined
+      const load = async () => {
+        const [p, name] = currentIcon.split(':', 2)
+        if (p === 'mdi') {
+          legacy = false
+          return
+        }
+        const custom = windowObj.customIcons?.[p]
+        if (custom && typeof custom.getIcon === 'function') {
+          const res = await custom.getIcon(name)
+          resolvedPath = res.path
+          return // BUG in HA frontend: never sets legacy = false here!
+        }
+        legacy = true
+      }
+
+      const el: Record<string, any> = {
+        tagName: 'HA-ICON',
+        children: [],
+        get icon() {
+          return currentIcon
+        },
+        set icon(val: string) {
+          if (val !== currentIcon) {
+            currentIcon = val
+            void load()
+          }
+        },
+        get renderedTag() {
+          return legacy ? 'iron-icon' : 'ha-svg-icon'
+        },
+        get renderedPath() {
+          return resolvedPath
+        },
+      }
+      if (exposePrivates) {
+        Object.defineProperty(el, '_legacy', {
+          get: () => legacy,
+          set: (v: boolean) => {
+            legacy = v
+          },
+          enumerable: true,
+        })
+        el._loadIcon = load
+      }
+      return el
+    }
+
+    const iconDirect = makeHaIcon(true)
+    const iconMinified = makeHaIcon(false)
+    const rafQueue: Array<() => void> = []
+
+    const fakeHomeAssistant = {
+      tagName: 'HOME-ASSISTANT',
+      shadowRoot: {
+        children: [
+          {
+            tagName: 'HA-SIDEBAR',
+            shadowRoot: { children: [iconDirect, iconMinified] },
+            children: [],
+          },
+        ],
+      },
+      children: [],
+    }
+
+    const sandbox: Record<string, any> = {
+      window: windowObj,
+      document: {
+        querySelector: (sel: string) => (sel === 'home-assistant' ? fakeHomeAssistant : null),
+      },
+      queueMicrotask: (fn: () => void) => fn(),
+      requestAnimationFrame: (fn: () => void) => {
+        rafQueue.push(fn)
+      },
+      setTimeout: () => 0,
+    }
+
+    vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
+    while (rafQueue.length > 0) rafQueue.shift()!()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(iconDirect.renderedTag).toBe('ha-svg-icon')
+    expect(iconDirect.renderedPath).toBeTruthy()
+    expect(iconMinified.renderedTag).toBe('ha-svg-icon')
+    expect(iconMinified.renderedPath).toBeTruthy()
   })
 
   it('ships valid, square icon.png and optimized logo assets', () => {
