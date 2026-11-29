@@ -34,6 +34,8 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
     expect(getYamlScalar(configText, 'ingress')).toBe('true')
     expect(getYamlScalar(configText, 'ingress_port')).toBe('8099')
     expect(getYamlScalar(configText, 'panel_title')).toBe('HASweetHome3D')
+    // Supervisor defaults panel_admin to true when omitted; keep false so non-admin users can access the sidebar
+    expect(getYamlScalar(configText, 'panel_admin')).toBe('false')
     expect(getYamlScalar(configText, 'hassio_api')).toBe('true')
     expect(getYamlScalar(configText, 'homeassistant_api')).toBe('true')
 
