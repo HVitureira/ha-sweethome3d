@@ -1,14 +1,24 @@
-// Custom icon set for HASweetHome3D Home Assistant Add-on.
-// Prefix "hasweethome3d" -> referenced in sweethome3d/config.yaml via:
+// Custom icon set for the HASweetHome3D Home Assistant Add-on.
+//
+// Registered under prefix "hasweethome3d", referenced in sweethome3d/config.yaml via:
 //   panel_icon: hasweethome3d:logo
-// Deployed to /homeassistant/www/ha-sweethome3d-icons.js (served at /local/)
-// and registered automatically as a Lovelace module resource on add-on start.
+//
+// Deployed automatically to /homeassistant/www/ha-sweethome3d-icons.js (served by
+// Home Assistant at /local/ha-sweethome3d-icons.js) and registered as a Lovelace
+// module resource on add-on startup.
+//
+// Wrapped in an IIFE so loading this file more than once (for example via both a
+// Lovelace resource and `frontend: extra_module_url`, or as a classic script) can
+// never throw a redeclaration SyntaxError.
 (() => {
   const PREFIX = "hasweethome3d";
   const VIEW_BOX = "0 0 24 24";
 
-  // Strictly closed monochrome 24x24 subpaths (fill-rule="nonzero" safe, zero open strokes).
-  // Distilled from the HASweetHome3D isometric 3D smart-home cutaway logo.
+  // Monochrome 24x24 vector distillation of the HASweetHome3D isometric smart-home logo.
+  // Home Assistant's <ha-svg-icon> renders a single <path> with `fill: currentColor`,
+  // `stroke: none`, and the default SVG `fill-rule="nonzero"`. Every subpath below is
+  // therefore closed (Z), with outer silhouettes wound clockwise (solid) and interior
+  // cutouts wound counter-clockwise (holes).
   const ICONS = {
     logo:
       // 5 radiating smart-home IoT rays above the house (CW -> solid)
@@ -43,8 +53,9 @@
     return Object.keys(ICONS).map((name) => ({ name }));
   }
 
-  // Register on both modern (window.customIcons) and legacy (window.customIconsets) APIs
-  // without clobbering any other custom icon packs.
+  // Register on both modern (`window.customIcons`, HA 2021.8+) and legacy
+  // (`window.customIconsets`) registries in place so HA's Proxy in `custom_icons.ts`
+  // sees our prefix without clobbering any third-party/HACS icon packs.
   window.customIcons = window.customIcons || {};
   window.customIcons[PREFIX] = { getIcon, getIconList };
 
@@ -62,46 +73,60 @@
     return Boolean(svgIcon && typeof svgIcon.path === "string" && svgIcon.path.length > 0);
   }
 
-  // Work around Home Assistant Frontend's ha-icon.ts `_legacy` latch bug:
-  // When <ha-sidebar> mounts before Lovelace resources load, ha-icon sets `this._legacy = true`
-  // (rendering an empty <iron-icon>) and never resets `_legacy = false` when customIcons
-  // resolves later. Clearing `_legacy` (or cycling through an `mdi:` prefix) unlatches it.
+  /**
+   * Unlatch any already-mounted `<ha-icon icon="hasweethome3d:*">` elements.
+   *
+   * Why this is needed (upstream HA Frontend quirk in `src/components/ha-icon.ts`):
+   * Lovelace resources load *after* `<ha-sidebar>` mounts. On first render, `<ha-icon>`
+   * does not find `window.customIcons["hasweethome3d"]` yet and sets `this._legacy = true`,
+   * which renders an empty `<iron-icon>` tag. When `_loadIcon()` runs later, `ha-icon.ts`
+   * resolves the custom path and returns early *before* `this._legacy = false` (which only
+   * runs for `mdi:*` icons), leaving the sidebar icon stuck blank indefinitely.
+   *
+   * Returns `true` if at least one matching `<ha-icon>` was found in `root`.
+   */
   function refreshMountedIcons(root) {
-    if (!root) return;
+    if (!root) return false;
     const stack = [root];
     const prefixWithColon = `${PREFIX}:`;
+    let found = false;
+
     while (stack.length > 0) {
       const node = stack.pop();
       if (!node) continue;
+
       if (
         node.tagName === "HA-ICON" &&
         typeof node.icon === "string" &&
-        node.icon.startsWith(prefixWithColon) &&
-        !isIconResolved(node)
+        node.icon.startsWith(prefixWithColon)
       ) {
-        try {
-          if ("_legacy" in node && typeof node._loadIcon === "function") {
-            node._legacy = false;
-            node._loadIcon();
-          } else {
-            // Temporarily assign an MDI prefix so HA's ha-icon.ts executes `this._legacy = false`,
-            // then restore our custom icon asynchronously on the next animation frame (avoiding
-            // Lit's synchronous microtask property-batching no-op).
-            const current = node.icon;
-            node.icon = "mdi:blank";
-            const restore = () => {
-              node.icon = current;
-            };
-            if (typeof requestAnimationFrame === "function") {
-              requestAnimationFrame(restore);
+        found = true;
+        if (!isIconResolved(node)) {
+          try {
+            if ("_legacy" in node && typeof node._loadIcon === "function") {
+              node._legacy = false;
+              node._loadIcon();
             } else {
-              setTimeout(restore, 0);
+              // Minification-safe fallback: assigning an `mdi:` prefix briefly makes
+              // `ha-icon.ts` execute its own `this._legacy = false` branch; restoring
+              // on the next animation frame avoids Lit's synchronous batching no-op.
+              const current = node.icon;
+              node.icon = "mdi:blank";
+              const restore = () => {
+                node.icon = current;
+              };
+              if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(restore);
+              } else {
+                setTimeout(restore, 0);
+              }
             }
+          } catch {
+            // Ignore transient Lit/shadow DOM errors
           }
-        } catch {
-          // Ignore transient Lit/shadow DOM errors
         }
       }
+
       if (node.shadowRoot) stack.push(node.shadowRoot);
       if (node.children) {
         for (let i = 0; i < node.children.length; i++) {
@@ -109,14 +134,42 @@
         }
       }
     }
+
+    return found;
+  }
+
+  /**
+   * Scope the lookup to `<ha-sidebar>` (~20 nodes) instead of traversing the user's
+   * entire Lovelace dashboard tree, falling back to `<home-assistant>` only if HA's
+   * top-level shadow DOM structure changes in a future release.
+   */
+  function findSidebarRoot() {
+    const ha = document.querySelector("home-assistant");
+    if (!ha) return null;
+    const main =
+      ha.shadowRoot && typeof ha.shadowRoot.querySelector === "function"
+        ? ha.shadowRoot.querySelector("home-assistant-main")
+        : null;
+    const sidebar =
+      main && main.shadowRoot && typeof main.shadowRoot.querySelector === "function"
+        ? main.shadowRoot.querySelector("ha-sidebar")
+        : null;
+    return sidebar || ha;
   }
 
   if (typeof document !== "undefined") {
-    const runRefresh = () => refreshMountedIcons(document.querySelector("home-assistant"));
-    queueMicrotask(runRefresh);
-    if (typeof setTimeout === "function") {
-      setTimeout(runRefresh, 300);
-      setTimeout(runRefresh, 1500);
-    }
+    // Run immediately on the next microtask. Only schedule bounded one-shot retries
+    // (300ms, then 1200ms) if `<ha-sidebar>` has not mounted yet — zero timers and
+    // zero ongoing background work in the common case where the icon is already present.
+    const runRefresh = () => refreshMountedIcons(findSidebarRoot());
+    queueMicrotask(() => {
+      if (!runRefresh() && typeof setTimeout === "function") {
+        setTimeout(() => {
+          if (!runRefresh()) {
+            setTimeout(runRefresh, 1200);
+          }
+        }, 300);
+      }
+    });
   }
 })();

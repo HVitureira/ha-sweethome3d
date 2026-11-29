@@ -231,17 +231,28 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
     const iconDirect = makeHaIcon(true)
     const iconMinified = makeHaIcon(false)
     const rafQueue: Array<() => void> = []
+    let timerCount = 0
 
+    const sidebarNode = {
+      tagName: 'HA-SIDEBAR',
+      shadowRoot: { children: [iconDirect, iconMinified] },
+      children: [],
+    }
     const fakeHomeAssistant = {
       tagName: 'HOME-ASSISTANT',
       shadowRoot: {
-        children: [
-          {
-            tagName: 'HA-SIDEBAR',
-            shadowRoot: { children: [iconDirect, iconMinified] },
-            children: [],
-          },
-        ],
+        querySelector: (sel: string) =>
+          sel === 'home-assistant-main'
+            ? {
+                tagName: 'HOME-ASSISTANT-MAIN',
+                shadowRoot: {
+                  querySelector: (s: string) => (s === 'ha-sidebar' ? sidebarNode : null),
+                  children: [sidebarNode],
+                },
+                children: [],
+              }
+            : null,
+        children: [sidebarNode],
       },
       children: [],
     }
@@ -255,7 +266,10 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
       requestAnimationFrame: (fn: () => void) => {
         rafQueue.push(fn)
       },
-      setTimeout: () => 0,
+      setTimeout: () => {
+        timerCount += 1
+        return timerCount
+      },
     }
 
     vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
@@ -266,6 +280,57 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
     expect(iconDirect.renderedPath).toBeTruthy()
     expect(iconMinified.renderedTag).toBe('ha-svg-icon')
     expect(iconMinified.renderedPath).toBeTruthy()
+    // Short-circuit: when sidebar icon is already mounted, zero delayed timers are scheduled
+    expect(timerCount).toBe(0)
+  })
+
+  it('schedules a bounded one-shot retry only when sidebar mounts after script load', async () => {
+    const [prefix, iconName] = panelIcon!.split(':')
+    const code = fs.readFileSync(ICON_JS, 'utf-8')
+
+    let sidebarMounted = false
+    let loadCalls = 0
+    const delayedIcon = {
+      tagName: 'HA-ICON',
+      icon: `${prefix}:${iconName}`,
+      _legacy: true,
+      _loadIcon() {
+        loadCalls += 1
+      },
+      children: [],
+    }
+    const timers: Array<{ fn: () => void; ms: number }> = []
+
+    const sandbox: Record<string, any> = {
+      window: {},
+      document: {
+        querySelector: (sel: string) => {
+          if (sel !== 'home-assistant' || !sidebarMounted) return null
+          return {
+            tagName: 'HOME-ASSISTANT',
+            shadowRoot: { children: [delayedIcon] },
+            children: [],
+          }
+        },
+      },
+      queueMicrotask: (fn: () => void) => fn(),
+      setTimeout: (fn: () => void, ms: number) => {
+        timers.push({ fn, ms })
+        return timers.length
+      },
+    }
+
+    vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
+    // Not mounted yet -> schedules exactly one 300ms retry
+    expect(timers).toHaveLength(1)
+    expect(timers[0].ms).toBe(300)
+
+    // Sidebar mounts before 300ms fires -> resolves icon and schedules NO further timer
+    sidebarMounted = true
+    timers[0].fn()
+    expect(loadCalls).toBe(1)
+    expect(delayedIcon._legacy).toBe(false)
+    expect(timers).toHaveLength(1)
   })
 
   it('bootstraps parent HA sidebar icon on cold Ingress reload safely and idempotently', () => {
