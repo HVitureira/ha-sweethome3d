@@ -10,6 +10,10 @@ class LovelaceWsError extends RuntimeException
 {
 }
 
+class LovelaceWsTransientError extends LovelaceWsError
+{
+}
+
 class LovelaceWsConn
 {
     private $sock;
@@ -21,12 +25,20 @@ class LovelaceWsConn
         $this->sock = $sock;
     }
 
+    public function close(): void
+    {
+        if (is_resource($this->sock)) {
+            @fclose($this->sock);
+        }
+        $this->sock = null;
+    }
+
     private function fill(): void
     {
         $chunk = fread($this->sock, 4096);
         if ($chunk === false || $chunk === '') {
             $meta = stream_get_meta_data($this->sock);
-            throw new LovelaceWsError(!empty($meta['timed_out']) ? 'socket_timeout' : 'socket_closed');
+            throw new LovelaceWsTransientError(!empty($meta['timed_out']) ? 'socket_timeout' : 'socket_closed');
         }
         $this->buf .= $chunk;
     }
@@ -116,7 +128,7 @@ class LovelaceWsConn
                 continue;
             }
             if ($opcode === 0x8) { // close
-                throw new LovelaceWsError('ws_closed_by_server');
+                throw new LovelaceWsTransientError('ws_closed_by_server');
             }
             $chunks[] = $payload;
             if ($fin) {
@@ -157,7 +169,7 @@ function lovelace_ws_connect_and_auth(): LovelaceWsConn
 
     $sock = @stream_socket_client('tcp://supervisor:80', $errno, $errstr, 8);
     if (!$sock) {
-        throw new LovelaceWsError("connect_failed: {$errstr}");
+        throw new LovelaceWsTransientError("connect_failed: {$errstr}");
     }
     stream_set_timeout($sock, 8);
 
@@ -174,7 +186,8 @@ function lovelace_ws_connect_and_auth(): LovelaceWsConn
     $conn = new LovelaceWsConn($sock);
     $statusLine = strtok($conn->readUntil("\r\n\r\n"), "\r\n");
     if (strpos($statusLine, ' 101 ') === false) {
-        throw new LovelaceWsError("ws_handshake_failed: {$statusLine}");
+        $conn->close();
+        throw new LovelaceWsTransientError("ws_handshake_failed: {$statusLine}");
     }
 
     // Supervisor proxies the raw Core websocket, so the normal
@@ -186,9 +199,11 @@ function lovelace_ws_connect_and_auth(): LovelaceWsConn
         $conn->sendText(json_encode(['type' => 'auth', 'access_token' => $token]));
         $authResult = json_decode($conn->recvMessage(), true);
         if (($authResult['type'] ?? null) !== 'auth_ok') {
+            $conn->close();
             throw new LovelaceWsError('auth_failed: ' . json_encode($authResult));
         }
     } elseif (($first['type'] ?? null) !== 'auth_ok') {
+        $conn->close();
         throw new LovelaceWsError('unexpected_first_message: ' . json_encode($first));
     }
 
@@ -279,37 +294,83 @@ function lovelace_ws_add_card(array $args): array
     return ['ok' => true];
 }
 
-// Registers (and refreshes) the sidebar icon module as a Lovelace resource.
-// Resource management has no REST equivalent either — same WS-only situation
-// as dashboards/cards above. Called from cont-init at container startup, so
-// any prior entry for this module (from an older addon version) is removed
-// first by matching on $marker in the resource URL.
+// Idempotently registers (or refreshes) the sidebar icon module as a Lovelace
+// resource via HA Core's WebSocket API (`lovelace/resources`,
+// `lovelace/resources/create`, `lovelace/resources/update`,
+// `lovelace/resources/delete`). Called from cont-init at container startup.
 //
-// NOTE: unlike lovelace/dashboards/list, lovelace/config and
-// lovelace/config/save (confirmed working against a real HA instance via the
-// "Add to Dashboard" feature), the lovelace/resources* command names below
-// are inferred from HA core's naming convention and have not been hands-on
-// verified — confirm against a real instance the first time this runs.
-function lovelace_ws_register_resource(string $url, string $marker): void
+// Note: HA returns resource type under key `type` in `lovelace/resources`,
+// while `create` and `update` accept `res_type`.
+//
+// Returns 'unchanged', 'updated', or 'created'.
+function lovelace_ws_register_resource(string $url, string $marker): string
 {
     $conn = lovelace_ws_connect_and_auth();
-
-    $existing = $conn->call('lovelace/resources') ?? [];
-    foreach ($existing as $resource) {
-        $resUrl = $resource['url'] ?? '';
-        $resId = $resource['id'] ?? null;
-        if ($resId !== null && strpos($resUrl, $marker) !== false) {
-            try {
-                $conn->call('lovelace/resources/delete', ['resource_id' => $resId]);
-            } catch (LovelaceWsError $e) {
-                // Best-effort cleanup of stale entries; a leftover old entry
-                // isn't fatal, so keep going and register the current one.
+    try {
+        $existing = $conn->call('lovelace/resources') ?? [];
+        $matches = [];
+        foreach ($existing as $resource) {
+            $resUrl = $resource['url'] ?? '';
+            $resId = $resource['id'] ?? null;
+            if ($resId !== null && strpos($resUrl, $marker) !== false) {
+                $matches[] = $resource;
             }
         }
-    }
 
-    $conn->call('lovelace/resources/create', [
-        'res_type' => 'module',
-        'url' => $url,
-    ]);
+        // Exact single match already registered: no-op (avoids resource ID churn).
+        if (
+            count($matches) === 1
+            && ($matches[0]['url'] ?? '') === $url
+            && ($matches[0]['type'] ?? '') === 'module'
+        ) {
+            return 'unchanged';
+        }
+
+        // If one or more matching entries exist, keep the first to update in place
+        // and clean up any extra duplicates.
+        if (count($matches) >= 1) {
+            $primary = array_shift($matches);
+            foreach ($matches as $dup) {
+                try {
+                    $conn->call('lovelace/resources/delete', ['resource_id' => $dup['id']]);
+                } catch (LovelaceWsTransientError $e) {
+                    throw $e;
+                } catch (LovelaceWsError $e) {
+                    // Best-effort cleanup of duplicate stale entries.
+                }
+            }
+
+            if (($primary['url'] ?? '') === $url && ($primary['type'] ?? '') === 'module') {
+                return 'updated';
+            }
+
+            try {
+                $conn->call('lovelace/resources/update', [
+                    'resource_id' => $primary['id'],
+                    'res_type' => 'module',
+                    'url' => $url,
+                ]);
+                return 'updated';
+            } catch (LovelaceWsTransientError $e) {
+                throw $e;
+            } catch (LovelaceWsError $e) {
+                // Fallback to delete + create if update fails on older HA Core builds.
+                try {
+                    $conn->call('lovelace/resources/delete', ['resource_id' => $primary['id']]);
+                } catch (LovelaceWsTransientError $te) {
+                    throw $te;
+                } catch (LovelaceWsError $ignored) {
+                    // Keep going and create the current entry.
+                }
+            }
+        }
+
+        $conn->call('lovelace/resources/create', [
+            'res_type' => 'module',
+            'url' => $url,
+        ]);
+        return 'created';
+    } finally {
+        $conn->close();
+    }
 }

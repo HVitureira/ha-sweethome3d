@@ -29,9 +29,22 @@ On top of the upstream editor, this add-on adds a **smart-home device catalog** 
 1. Add this repository to your Home Assistant add-on store
 2. Install the **HASweetHome3D** add-on
 3. Start the add-on
-4. A **HASweetHome3D** entry appears in the Home Assistant sidebar — click it to open the editor inline inside Home Assistant (via Ingress). No host port or external URL is exposed.
+4. A **HASweetHome3D** entry with its custom icon appears in the Home Assistant sidebar — click it to open the editor inline inside Home Assistant (via Ingress). No host port or external URL is exposed.
 
-> If the sidebar entry doesn't appear after starting, open the addon page and make sure the **Show in sidebar** toggle is on.
+> **Sidebar toggle**: On first start, the add-on attempts to enable **Show in sidebar** automatically. If your Home Assistant Supervisor policy restricts automatic sidebar activation under the `default` add-on role, open the **HASweetHome3D** add-on page and toggle **Show in sidebar** on once (your preference is preserved across restarts).
+
+### Custom Sidebar Icon Notes
+
+On startup, the add-on automatically copies `ha-sweethome3d-icons.js` to `/homeassistant/www/` (served at `/local/ha-sweethome3d-icons.js`) and registers it as a Lovelace module resource so `panel_icon: hasweethome3d:logo` renders our custom monochrome isometric smart-home icon in the sidebar.
+
+- **Hard-refresh once** (`Ctrl+Shift+R` / `Cmd+Shift+R`) after first install or upgrade if your browser cached an older sidebar state.
+- **YAML-mode Lovelace or cold-reload on non-Lovelace pages (optional)**: Lovelace resources load when a dashboard initializes. If you use Lovelace in YAML mode — or want the custom icon to render immediately on cold page reloads of Settings or `/hasweethome3d` without visiting a dashboard first — add the following 2 lines to your Home Assistant `configuration.yaml` and restart Home Assistant:
+
+```yaml
+frontend:
+  extra_module_url:
+    - /local/ha-sweethome3d-icons.js
+```
 
 ## Configuration
 

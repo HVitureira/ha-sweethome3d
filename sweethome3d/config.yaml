@@ -1,5 +1,5 @@
 name: HASweetHome3D
-version: "1.1.2"
+version: "1.1.3"
 slug: hasweethome3d
 description: HA-integrated SweetHome3D fork — floor plan editor with smart-home IoT devices and Unity 3D digital-twin export.
 url: https://github.com/HVitureira/ha-sweethome3d
@@ -28,7 +28,7 @@ schema:
   homeassistant_address: str?
   homeassistant_token: password?
   use_ssl: bool?
-panel_icon: custom:ha-sweethome3d:logo
+panel_icon: hasweethome3d:logo
 panel_title: HASweetHome3D
 panel_admin: false
 ingress: true
@@ -42,4 +42,4 @@ full_access: false
 apparmor: false
 map:
   - share:rw
-  - config:rw
+  - homeassistant_config:rw
