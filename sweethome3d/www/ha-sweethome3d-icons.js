@@ -51,9 +51,21 @@
   window.customIconsets = window.customIconsets || {};
   window.customIconsets[PREFIX] = getIcon;
 
-  // If this module loads as a Lovelace resource after <ha-sidebar> has already mounted
-  // <ha-icon icon="hasweethome3d:logo">, trigger a one-time re-resolution so the sidebar
-  // icon renders immediately without requiring navigation.
+  function isIconResolved(node) {
+    if (node._legacy === false && typeof node._path === "string" && node._path.length > 0) {
+      return true;
+    }
+    const svgIcon =
+      node.shadowRoot && typeof node.shadowRoot.querySelector === "function"
+        ? node.shadowRoot.querySelector("ha-svg-icon")
+        : null;
+    return Boolean(svgIcon && typeof svgIcon.path === "string" && svgIcon.path.length > 0);
+  }
+
+  // Work around Home Assistant Frontend's ha-icon.ts `_legacy` latch bug:
+  // When <ha-sidebar> mounts before Lovelace resources load, ha-icon sets `this._legacy = true`
+  // (rendering an empty <iron-icon>) and never resets `_legacy = false` when customIcons
+  // resolves later. Clearing `_legacy` (or cycling through an `mdi:` prefix) unlatches it.
   function refreshMountedIcons(root) {
     if (!root) return;
     const stack = [root];
@@ -64,16 +76,19 @@
       if (
         node.tagName === "HA-ICON" &&
         typeof node.icon === "string" &&
-        node.icon.startsWith(prefixWithColon)
+        node.icon.startsWith(prefixWithColon) &&
+        !isIconResolved(node)
       ) {
         try {
-          if (typeof node._loadIcon === "function") {
+          if ("_legacy" in node && typeof node._loadIcon === "function") {
+            node._legacy = false;
             node._loadIcon();
           } else {
-            // Restore asynchronously on next animation frame because Lit coalesces
-            // synchronous empty->same-value property assignments into a no-op.
+            // Temporarily assign an MDI prefix so HA's ha-icon.ts executes `this._legacy = false`,
+            // then restore our custom icon asynchronously on the next animation frame (avoiding
+            // Lit's synchronous microtask property-batching no-op).
             const current = node.icon;
-            node.icon = "";
+            node.icon = "mdi:blank";
             const restore = () => {
               node.icon = current;
             };
@@ -97,8 +112,11 @@
   }
 
   if (typeof document !== "undefined") {
-    queueMicrotask(() => {
-      refreshMountedIcons(document.querySelector("home-assistant"));
-    });
+    const runRefresh = () => refreshMountedIcons(document.querySelector("home-assistant"));
+    queueMicrotask(runRefresh);
+    if (typeof setTimeout === "function") {
+      setTimeout(runRefresh, 300);
+      setTimeout(runRefresh, 1500);
+    }
   }
 })();

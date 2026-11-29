@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as vm from 'node:vm'
+import { ensureParentSidebarIcon, type ParentWindowLike } from '../src/utils/ensureSidebarIcon'
 
 const REPO_ROOT = path.resolve(__dirname, '../..')
 const ADDON_ROOT = path.join(REPO_ROOT, 'sweethome3d')
@@ -66,6 +67,7 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
     const iconWithMethod = {
       tagName: 'HA-ICON',
       icon: `${prefix}:${iconName}`,
+      _legacy: true,
       _loadIcon() {
         loadIconCalled += 1
       },
@@ -119,7 +121,7 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
       requestAnimationFrame: (fn: () => void) => {
         rafCallback = fn
       },
-      setTimeout,
+      setTimeout: () => 0,
     }
 
     vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
@@ -160,10 +162,176 @@ describe('Home Assistant Sidebar & Custom Icon Contract', () => {
 
     // Shadow DOM late-load refresh nudge works for both _loadIcon() and async Lit reset fallback
     expect(loadIconCalled).toBe(1)
-    expect(iconFallback.icon).toBe('')
+    expect(iconWithMethod._legacy).toBe(false)
+    expect(iconFallback.icon).toBe('mdi:blank')
     expect(rafCallback).toBeTypeOf('function')
     rafCallback!()
     expect(iconFallback.icon).toBe(`${prefix}:${iconName}`)
+  })
+
+  it('clears HA ha-icon _legacy=true latch when custom icon module loads after sidebar mount', async () => {
+    const [prefix, iconName] = panelIcon!.split(':')
+    const code = fs.readFileSync(ICON_JS, 'utf-8')
+
+    // Faithful replica of home-assistant/frontend src/components/ha-icon.ts:
+    // If _loadIcon() ran before window.customIcons[prefix] existed, _legacy latches to true
+    // and _loadIcon() returns early on custom icons without resetting _legacy = false.
+    const windowObj: Record<string, any> = {}
+    const makeHaIcon = (exposePrivates: boolean) => {
+      let currentIcon = `${prefix}:${iconName}`
+      let legacy = true
+      let resolvedPath: string | undefined
+      const load = async () => {
+        const [p, name] = currentIcon.split(':', 2)
+        if (p === 'mdi') {
+          legacy = false
+          return
+        }
+        const custom = windowObj.customIcons?.[p]
+        if (custom && typeof custom.getIcon === 'function') {
+          const res = await custom.getIcon(name)
+          resolvedPath = res.path
+          return // Mirrors HA frontend bug: never resets legacy = false on custom icons
+        }
+        legacy = true
+      }
+
+      const el: Record<string, any> = {
+        tagName: 'HA-ICON',
+        children: [],
+        get icon() {
+          return currentIcon
+        },
+        set icon(val: string) {
+          if (val !== currentIcon) {
+            currentIcon = val
+            void load()
+          }
+        },
+        get renderedTag() {
+          return legacy ? 'iron-icon' : 'ha-svg-icon'
+        },
+        get renderedPath() {
+          return resolvedPath
+        },
+      }
+      if (exposePrivates) {
+        Object.defineProperty(el, '_legacy', {
+          get: () => legacy,
+          set: (v: boolean) => {
+            legacy = v
+          },
+          enumerable: true,
+        })
+        el._loadIcon = load
+      }
+      return el
+    }
+
+    const iconDirect = makeHaIcon(true)
+    const iconMinified = makeHaIcon(false)
+    const rafQueue: Array<() => void> = []
+
+    const fakeHomeAssistant = {
+      tagName: 'HOME-ASSISTANT',
+      shadowRoot: {
+        children: [
+          {
+            tagName: 'HA-SIDEBAR',
+            shadowRoot: { children: [iconDirect, iconMinified] },
+            children: [],
+          },
+        ],
+      },
+      children: [],
+    }
+
+    const sandbox: Record<string, any> = {
+      window: windowObj,
+      document: {
+        querySelector: (sel: string) => (sel === 'home-assistant' ? fakeHomeAssistant : null),
+      },
+      queueMicrotask: (fn: () => void) => fn(),
+      requestAnimationFrame: (fn: () => void) => {
+        rafQueue.push(fn)
+      },
+      setTimeout: () => 0,
+    }
+
+    vm.runInNewContext(code, sandbox, { filename: 'ha-sweethome3d-icons.js' })
+    while (rafQueue.length > 0) rafQueue.shift()!()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(iconDirect.renderedTag).toBe('ha-svg-icon')
+    expect(iconDirect.renderedPath).toBeTruthy()
+    expect(iconMinified.renderedTag).toBe('ha-svg-icon')
+    expect(iconMinified.renderedPath).toBeTruthy()
+  })
+
+  it('bootstraps parent HA sidebar icon on cold Ingress reload safely and idempotently', () => {
+    const appended: Array<{ type: string; src: string; attrs: Record<string, string> }> = []
+    let hasMarker = false
+
+    const parentWin: ParentWindowLike = {
+      customIcons: {},
+      document: {
+        head: {
+          appendChild: (node: any) => {
+            appended.push(node)
+            hasMarker = true
+            return node
+          },
+        },
+        querySelector: (sel: string) => {
+          if (sel === 'home-assistant') return {}
+          if (sel === 'script[data-hasweethome3d-icons]') return hasMarker ? {} : null
+          return null
+        },
+        createElement: () => {
+          const el = {
+            type: '',
+            src: '',
+            attrs: {} as Record<string, string>,
+            setAttribute(k: string, v: string) {
+              this.attrs[k] = v
+            },
+          }
+          return el
+        },
+      },
+    }
+
+    // 1. Cold reload inside HA Ingress injects module script once
+    expect(ensureParentSidebarIcon({ parent: parentWin })).toBe(true)
+    expect(appended).toHaveLength(1)
+    expect(appended[0].type).toBe('module')
+    expect(appended[0].src).toBe('/local/ha-sweethome3d-icons.js')
+    expect(appended[0].attrs['data-hasweethome3d-icons']).toBe('true')
+
+    // 2. Second call is idempotent (marker present)
+    expect(ensureParentSidebarIcon({ parent: parentWin })).toBe(false)
+    expect(appended).toHaveLength(1)
+
+    // 3. No-op when customIcons already registered
+    parentWin.customIcons = { hasweethome3d: {} }
+    hasMarker = false
+    expect(ensureParentSidebarIcon({ parent: parentWin })).toBe(false)
+
+    // 4. No-op in standalone mode (parent === self)
+    const selfWin: { parent?: ParentWindowLike } = {}
+    selfWin.parent = selfWin as unknown as ParentWindowLike
+    expect(ensureParentSidebarIcon(selfWin)).toBe(false)
+
+    // 5. Cross-origin SecurityError is safely swallowed
+    const crossOriginParent = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('Blocked a frame with origin from accessing a cross-origin frame')
+        },
+      },
+    ) as unknown as ParentWindowLike
+    expect(ensureParentSidebarIcon({ parent: crossOriginParent })).toBe(false)
   })
 
   it('ships valid, square icon.png and optimized logo assets', () => {
