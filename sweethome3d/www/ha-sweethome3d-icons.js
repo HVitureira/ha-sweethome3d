@@ -1,16 +1,104 @@
-// Custom icon set for ha-sweethome3d addon.
-// Registered as prefix "ha-sweethome3d" → used via panel_icon: custom:ha-sweethome3d:logo
-// Loaded by HA frontend as a Lovelace module resource (deployed automatically on addon start).
+// Custom icon set for HASweetHome3D Home Assistant Add-on.
+// Prefix "hasweethome3d" -> referenced in sweethome3d/config.yaml via:
+//   panel_icon: hasweethome3d:logo
+// Deployed to /homeassistant/www/ha-sweethome3d-icons.js (served at /local/)
+// and registered automatically as a Lovelace module resource on add-on start.
+(() => {
+  const PREFIX = "hasweethome3d";
+  const VIEW_BOX = "0 0 24 24";
 
-const ICONS = {
-  logo:
-    // House silhouette with floor-plan room dividers (viewBox 0 0 24 24, monochrome)
-    "M12 2L2 8V22H22V8L12 2Z " +                    // outer walls + roof peak
-    "M12 4.4L20.2 9.3V20.5H13V14H11V20.5H3.8V9.3Z " + // hollow interior (evenodd cutout)
-    "M3.8 14H11M13 9.3V20.5",                        // room dividers
-};
+  // Strictly closed monochrome 24x24 subpaths (fill-rule="nonzero" safe, zero open strokes).
+  // Distilled from the HASweetHome3D isometric 3D smart-home cutaway logo.
+  const ICONS = {
+    logo:
+      // 5 radiating smart-home IoT rays above the house (CW -> solid)
+      "M11.1 1.4H12.7V5.0H11.1Z " +
+      "M6.4 2.7L7.7 1.9L9.6 5.0L8.3 5.8Z " +
+      "M15.8 1.9L17.1 2.7L15.2 5.8L13.9 5.0Z " +
+      "M3.0 5.3L3.9 4.1L6.7 6.3L5.8 7.5Z " +
+      "M19.7 3.7L20.7 4.9L18.3 6.9L17.3 5.7Z " +
+      // Outer 3D isometric cutaway house with pitched right-front gable (CW -> solid)
+      "M2.6 11.4L11.6 6.9L14.3 8.4L16.8 8.0L21.5 13.0L20.4 13.5V18.2L12.0 22.5L2.6 17.8Z " +
+      // Top-left isometric cutaway cavity (CCW -> hole)
+      "M11.5 8.7L5.0 12.0L11.2 15.1L14.2 13.6L13.1 9.6Z " +
+      // Central 3D smart hub diamond inside cutaway (CW -> solid)
+      "M11.1 10.4L13.3 11.5L11.1 12.6L8.9 11.5Z " +
+      // Left isometric cutaway floor-plan room window (CCW -> hole)
+      "M4.4 13.4V17.0L10.8 20.2V16.6Z " +
+      // Left interior 3D cube/furniture element inside cutaway (CW -> solid)
+      "M6.0 15.4L8.5 16.6V18.3L6.0 17.1Z " +
+      // Right pitched-gable doorway cutout (CCW -> hole)
+      "M15.4 14.7V19.2L18.4 17.7V13.2Z",
+  };
 
-window.customIcons = window.customIcons || {};
-window.customIcons["ha-sweethome3d"] = {
-  getIcon: async (name) => ({ path: ICONS[name] ?? ICONS.logo }),
-};
+  async function getIcon(name) {
+    const key =
+      typeof name === "string" && Object.prototype.hasOwnProperty.call(ICONS, name)
+        ? name
+        : "logo";
+    return { path: ICONS[key], viewBox: VIEW_BOX };
+  }
+
+  async function getIconList() {
+    return Object.keys(ICONS).map((name) => ({ name }));
+  }
+
+  // Register on both modern (window.customIcons) and legacy (window.customIconsets) APIs
+  // without clobbering any other custom icon packs.
+  window.customIcons = window.customIcons || {};
+  window.customIcons[PREFIX] = { getIcon, getIconList };
+
+  window.customIconsets = window.customIconsets || {};
+  window.customIconsets[PREFIX] = getIcon;
+
+  // If this module loads as a Lovelace resource after <ha-sidebar> has already mounted
+  // <ha-icon icon="hasweethome3d:logo">, trigger a one-time re-resolution so the sidebar
+  // icon renders immediately without requiring navigation.
+  function refreshMountedIcons(root) {
+    if (!root) return;
+    const stack = [root];
+    const prefixWithColon = `${PREFIX}:`;
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (
+        node.tagName === "HA-ICON" &&
+        typeof node.icon === "string" &&
+        node.icon.startsWith(prefixWithColon)
+      ) {
+        try {
+          if (typeof node._loadIcon === "function") {
+            node._loadIcon();
+          } else {
+            // Restore asynchronously on next animation frame because Lit coalesces
+            // synchronous empty->same-value property assignments into a no-op.
+            const current = node.icon;
+            node.icon = "";
+            const restore = () => {
+              node.icon = current;
+            };
+            if (typeof requestAnimationFrame === "function") {
+              requestAnimationFrame(restore);
+            } else {
+              setTimeout(restore, 0);
+            }
+          }
+        } catch {
+          // Ignore transient Lit/shadow DOM errors
+        }
+      }
+      if (node.shadowRoot) stack.push(node.shadowRoot);
+      if (node.children) {
+        for (let i = 0; i < node.children.length; i++) {
+          stack.push(node.children[i]);
+        }
+      }
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    queueMicrotask(() => {
+      refreshMountedIcons(document.querySelector("home-assistant"));
+    });
+  }
+})();

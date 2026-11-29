@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.3] - 2026-11-28
+
+### Fixed
+- Custom sidebar icon resolution in Home Assistant: fixed `panel_icon`
+  from double-colon `custom:ha-sweethome3d:logo` to valid 2-part
+  `hasweethome3d:logo` matching HA Frontend's `icon.split(":", 2)`
+  contract, and registered the prefix on both `window.customIcons`
+  (`getIcon` + `getIconList`) and legacy `window.customIconsets`.
+- HA config mount mismatch: switched `map` from legacy `config:rw`
+  (`/config`) to modern `homeassistant_config:rw` (`/homeassistant`) so
+  `00-sweethome3d.sh` deploys `ha-sweethome3d-icons.js` to HA's `/local/`
+  directory (with defensive `/config` fallback).
+- Replaced broken zero-area SVG stroke paths in `ha-sweethome3d-icons.js`
+  with a crisp monochrome 24×24 closed-path vector distillation of the
+  HASweetHome3D isometric smart-home logo, plus a Lit-safe Shadow DOM
+  refresh nudge for late-loaded Lovelace resources.
+- Hardened Lovelace resource registration (`LovelaceWs.php` &
+  `registerIcon.php`): idempotent `unchanged` / `updated` / `created`
+  handling via `lovelace/resources/update`, Core-boot retry with backoff
+  (structured exit codes `0`/`1`/`2`), content-hash cache-busting, and
+  CLI-only (`PHP_SAPI !== 'cli'`) HTTP guard.
+- Replaced missing `python3` invocations in `00-sweethome3d.sh` with
+  `jq` (guaranteed by `bashio`) for HA auto-detection and JSON escaping.
+- Fixed `TabBar.vue` logo broken under HA Ingress (absolute
+  `/ha-sweethome3d-logo.svg` → relative `./ha-sweethome3d-logo.png`).
+
+### Added
+- Best-effort first-boot sidebar auto-enable (`ingress_panel: true` via
+  Supervisor API, guarded by `/data/.sidebar_panel_initialized` so user
+  sidebar preferences are always respected on subsequent restarts).
+- Automated Vitest contract tests (`sidebarIconContract.test.ts`) and
+  `verify.{sh,ps1}` checks for sidebar/icon invariants.
+
+### Changed
+- Optimized brand assets: square `256×256` `icon.png`, retina `512×476`
+  `logo.png`, and lightweight `64×64` `www/ha-sweethome3d-logo.png`
+  (replacing the 1.28 MB auto-traced `www/ha-sweethome3d-logo.svg`).
+
 ## [1.1.2] - 2026-07-11
 
 ### Added

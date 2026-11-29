@@ -1,7 +1,7 @@
 <template>
   <nav class="tab-bar">
     <div class="tab-logo">
-      <img src="/ha-sweethome3d-logo.svg" alt="HASweetHome3D" class="logo-img" />
+      <img :src="logoSrc" alt="HASweetHome3D" class="logo-img" />
     </div>
     <RouterLink to="/"           class="tab-item">Floor Plan</RouterLink>
     <RouterLink to="/visualizer" class="tab-item">3D Visualizer</RouterLink>
@@ -10,7 +10,9 @@
 </template>
 
 <script setup lang="ts">
-// RouterLink handles active class automatically via Vue Router
+// Relative URL (no leading '/') so the logo resolves under both local Vite dev
+// and Home Assistant Ingress (/api/hassio_ingress/<token>/).
+const logoSrc = 'ha-sweethome3d-logo.png'
 </script>
 
 <style scoped>
