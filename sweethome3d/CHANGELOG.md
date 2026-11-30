@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.4] - 2026-11-29
+
+### Fixed
+- Blank custom sidebar icon caused by Home Assistant Frontend's `<ha-icon>`
+  `_legacy` latch bug: when `<ha-sidebar>` mounts before Lovelace loads
+  `/local/ha-sweethome3d-icons.js`, `<ha-icon>` sets `_legacy = true`
+  (rendering a blank `<iron-icon>`) and never resets `_legacy = false` when
+  a custom icon resolves later. `ha-sweethome3d-icons.js` now explicitly
+  clears `node._legacy = false` before calling `_loadIcon()` (with an
+  `mdi:blank` → `requestAnimationFrame` fallback and 300ms/1500ms retries).
+- Cold-reload sidebar icon loading for both admin and non-admin users:
+  added `ensureParentSidebarIcon()` in the Vue Ingress entrypoint so
+  opening `/hasweethome3d` directly (without first visiting a Lovelace
+  dashboard or editing `configuration.yaml`) loads
+  `/local/ha-sweethome3d-icons.js` into the same-origin parent Home
+  Assistant window.
+
 ## [1.1.3] - 2026-11-28
 
 ### Fixed
