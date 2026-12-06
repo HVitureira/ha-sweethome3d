@@ -106,7 +106,7 @@ class UnityExportUtilities {
         home,
         component3D,
         geometryFileName,
-        { download: shouldDownload, skipPrefabManagedDevices: true }
+        { download: shouldDownload }
       );
 
       if (geometryResult && geometryResult.blob) {

@@ -479,7 +479,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     expect(exported.devices[0].rotation.y).toBeCloseTo(180, 5)
   })
 
-  it('routes climate.* entities to air_conditioner and skips AC baked OBJ geometry only during Unity export so Unity SmartAirConditioner.prefab renders cleanly', async () => {
+  it('routes climate.* entities to air_conditioner and exports AC geometry uniformly alongside other furniture', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -508,7 +508,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       }
     }
 
-    const { UnityExportUtilities, OBJExporter } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+    const { UnityExportUtilities } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
 
     const acPiece = makePiece({
       catalogId: null,
@@ -527,7 +527,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     expect(UnityExportUtilities.getDeviceType(null, acPiece)).toBe('air_conditioner')
 
     const mockHome = {
-      getName: () => 'ac-prefab-test',
+      getName: () => 'ac-uniform-export-test',
       getWallHeight: () => 250,
       getWalls: () => [
         {
@@ -543,22 +543,15 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       getFurniture: () => [sofaPiece, acPiece],
     }
 
-    // 1. exportForUnity MUST skip baking the AC into _geometry.zip (Unity spawns SmartAirConditioner.prefab)
-    //    while still exporting the AC into _devices.json and still baking ordinary furniture.
-    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'ac-prefab-test', {
+    // exportForUnity exports AC geometry through the exact same OBJ pipeline as all other furniture
+    // and also writes the AC device record into _devices.json.
+    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'ac-uniform-export-test', {
       download: false,
     })
     expect(unityResult.success).toBe(true)
     expect(unityResult.devices).toBe(1)
     const unityUrls = fetchMock.mock.calls.map(([u]) => u)
     expect(unityUrls).toContain('lib/resources/models/sofa.zip')
-    expect(unityUrls).not.toContain('lib/resources/models/ha-air-conditioner.zip')
-
-    // 2. Standalone OBJExporter.exportToOBJ (e.g., Export to OBJ button) STILL includes the AC mesh.
-    fetchMock.mockClear()
-    const standaloneExporter = new OBJExporter()
-    await standaloneExporter.exportToOBJ(mockHome, null, 'standalone.zip', { download: false })
-    const standaloneUrls = fetchMock.mock.calls.map(([u]) => u)
-    expect(standaloneUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
+    expect(unityUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
   })
 })
