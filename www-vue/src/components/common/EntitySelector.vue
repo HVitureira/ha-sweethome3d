@@ -57,9 +57,11 @@ const props = withDefaults(defineProps<{
   modelValue: string
   placeholder?: string
   hint?: string
+  preferredDomain?: string
 }>(), {
   placeholder: '',
   hint: '',
+  preferredDomain: '',
 })
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
@@ -79,10 +81,22 @@ watch(() => props.modelValue, (v) => { query.value = v })
 const filtered = computed(() => {
   const q = query.value.toLowerCase().trim()
   const source = entities.value
-  if (!q) return source.slice(0, 100)
-  return source.filter(
-    (e) => e.entity_id.includes(q) || e.friendly_name.toLowerCase().includes(q),
-  ).slice(0, 100)
+  const matched = q
+    ? source.filter(
+        (e) => e.entity_id.includes(q) || e.friendly_name.toLowerCase().includes(q),
+      )
+    : source
+
+  const domainPrefix = props.preferredDomain ? `${props.preferredDomain.toLowerCase()}.` : ''
+  if (!domainPrefix) return matched.slice(0, 100)
+
+  const preferred: HAEntity[] = []
+  const others: HAEntity[] = []
+  for (const entity of matched) {
+    if (entity.entity_id.startsWith(domainPrefix)) preferred.push(entity)
+    else others.push(entity)
+  }
+  return [...preferred, ...others].slice(0, 100)
 })
 
 async function loadEntities(force = false) {

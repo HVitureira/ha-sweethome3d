@@ -237,7 +237,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     })
   })
 
-  it('maps all 12 DefaultFurnitureCatalog.json HA devices to exact Unity DeviceCategory types even when renamed', () => {
+  it('maps all 13 DefaultFurnitureCatalog.json HA devices to exact Unity DeviceCategory types even when renamed', () => {
     const { UnityExportUtilities } = loadExporters()
 
     const expectedTypes: Array<[string, string]> = [
@@ -253,6 +253,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       ['ha_switch_plug', 'smart_plug'],
       ['ha_switch_regular', 'switch'],
       ['ha_switch_pressure', 'switch'],
+      ['ha_climate_ac', 'air_conditioner'],
     ]
 
     for (const [catalogId, expectedType] of expectedTypes) {
@@ -433,5 +434,48 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     const missingCalls = fetchMock.mock.calls.filter(([u]) => u === 'lib/resources/models/missing.zip')
     expect(sensorCalls).toHaveLength(1)
     expect(missingCalls).toHaveLength(1)
+  })
+
+  it('exports Smart Air Conditioner (ha_climate_ac) with climate entity, meter dimensions, and elevation while ignoring ordinary furniture', () => {
+    const { UnityExportUtilities } = loadExporters()
+
+    const acPiece = {
+      getCatalogId: () => null,
+      getName: () => 'AC Sala Mitsubishi',
+      getCreator: () => 'HA',
+      getX: () => 400,
+      getY: () => 120,
+      getElevation: () => 210,
+      getAngle: () => Math.PI,
+      getWidth: () => 80,
+      getDepth: () => 25,
+      getHeight: () => 30,
+      getProperty: (k: string) => {
+        if (k === 'catalogId') return 'ha_climate_ac'
+        if (k === 'haEntityId') return 'climate.sala_mitsubishi_ay'
+        return null
+      },
+      getModel: () => null,
+    }
+
+    const ordinaryPiece = makePiece({ catalogId: 'sh3d_chair', name: 'Backrest Chair' })
+
+    const exported = UnityExportUtilities.extractDeviceMetadata({
+      getFurniture: () => [ordinaryPiece, acPiece],
+      getRooms: () => [],
+      getWalls: () => [],
+    })
+
+    expect(exported.devices).toHaveLength(1)
+    expect(exported.devices[0]).toMatchObject({
+      name: 'AC Sala Mitsubishi',
+      catalogId: 'ha_climate_ac',
+      type: 'air_conditioner',
+      isIoTDevice: true,
+      haEntityId: 'climate.sala_mitsubishi_ay',
+      position: { x: 4, y: 2.1, z: 1.2 },
+      dimensions: { width: 0.8, height: 0.3, depth: 0.25 },
+    })
+    expect(exported.devices[0].rotation.y).toBeCloseTo(180, 5)
   })
 })

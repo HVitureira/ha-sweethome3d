@@ -59,7 +59,8 @@
 | #110 | `ha_switch_pressure` | Pressure-Sensitive Switch | Cube |
 | #111 | `ha_switch_regular` | Wall Switch | Cube |
 | #112 | `ha_light_ceiling` | Ceiling Light | Cube |
-| #113 | `ha_sensor_temp_humidity` | Temperature & Humidity Sensor | Meshy.ai |
+| #103 | `ha_sensor_temp_humidity` | Temperature & Humidity Sensor | Meshy.ai |
+| #113 | `ha_climate_ac` | Smart Air Conditioner | Meshy.ai (3-mat) |
 
 ## Removing Old Catalog Entries Before Replacement
 

@@ -1,4 +1,4 @@
-const IOT_KEYWORDS = ['sensor', 'camera', 'dimmer', 'thermostat', 'motion', 'lock', 'plug', 'bulb', 'hub']
+const IOT_KEYWORDS = ['sensor', 'camera', 'dimmer', 'thermostat', 'motion', 'lock', 'plug', 'bulb', 'hub', 'climate', 'hvac', 'air conditioner']
 
 export function resolveCatalogId(furniture: SH3DFurniture): string | null {
   try {
@@ -52,6 +52,19 @@ export function isSwitchFurniture(furniture: SH3DFurniture): boolean {
     const catalogId = resolveCatalogId(furniture)
     if (!catalogId) return false
     return catalogId.startsWith('ha_switch') || catalogId === 'ha_light_dimmer'
+  } catch {
+    return false
+  }
+}
+
+export function isClimateFurniture(furniture: SH3DFurniture): boolean {
+  try {
+    const catalogId = resolveCatalogId(furniture)?.toLowerCase() ?? ''
+    if (catalogId === 'ha_climate_ac' || catalogId.startsWith('ha_climate') || catalogId.startsWith('ha_thermostat')) {
+      return true
+    }
+    const name = furniture.getName?.()?.toLowerCase() ?? ''
+    return name.includes('air conditioner') || name.includes('climate') || name.includes('hvac')
   } catch {
     return false
   }

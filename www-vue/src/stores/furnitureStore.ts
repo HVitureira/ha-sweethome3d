@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { isSmartDeviceFurniture, isSwitchFurniture } from '@/utils/deviceDetection'
+import { isSmartDeviceFurniture, isSwitchFurniture, isClimateFurniture } from '@/utils/deviceDetection'
 import { getCustomProperty, setCustomProperty } from '@/services/furnitureService'
 
 export const useFurnitureStore = defineStore('furniture', () => {
@@ -15,6 +15,9 @@ export const useFurnitureStore = defineStore('furniture', () => {
   )
   const isSwitchDevice = computed(() =>
     activeController.value ? isSwitchFurniture(activeController.value) : false,
+  )
+  const isClimateDevice = computed(() =>
+    activeController.value ? isClimateFurniture(activeController.value) : false,
   )
 
   function loadFromController(controller: SH3DFurniture): void {
@@ -55,6 +58,7 @@ export const useFurnitureStore = defineStore('furniture', () => {
     pendingProps,
     isSmartDevice,
     isSwitchDevice,
+    isClimateDevice,
     loadFromController,
     commitProperty,
     flushPendingProps,
