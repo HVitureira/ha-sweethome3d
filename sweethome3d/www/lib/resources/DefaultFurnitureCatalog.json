@@ -1,4 +1,4 @@
-﻿{
+{
   "modelPresetTransformationsName_6#87": "Jumping",
   "tags#87": "Default, Figure, Human, Woman, Female, People, Puppet, Adjustable",
   "tags#86": "Default, Adjustable",
@@ -1918,5 +1918,19 @@
   "doorOrWindow#112": "false",
   "tags#112": "HA, IoT, Light, Ceiling, LED, Panel, WiFi, Smart Home",
   "creator#112": "HA",
-  "modelSize#112": "1073"
+  "modelSize#112": "1073",
+  "model#113": "lib/resources/models/ha-air-conditioner.zip!/temp-ha-air-conditioner/ha-air-conditioner.obj",
+  "catalogId#113": "ha_climate_ac",
+  "name#113": "Smart Air Conditioner",
+  "icon#113": "lib/resources/models/ha-air-conditioner.png",
+  "category#113": "Smart Thermostats",
+  "width#113": "80",
+  "depth#113": "25",
+  "height#113": "30",
+  "elevation#113": "210",
+  "movable#113": "true",
+  "doorOrWindow#113": "false",
+  "tags#113": "HA, IoT, Smart Home, Air Conditioner, AC, Climate, HVAC, Mitsubishi",
+  "creator#113": "HA",
+  "modelSize#113": "236124"
 }

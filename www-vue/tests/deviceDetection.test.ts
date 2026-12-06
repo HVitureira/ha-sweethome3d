@@ -3,6 +3,7 @@ import {
   resolveCatalogId,
   isSmartDeviceFurniture,
   isSwitchFurniture,
+  isClimateFurniture,
 } from '../src/utils/deviceDetection'
 
 describe('deviceDetection contract', () => {
@@ -39,5 +40,15 @@ describe('deviceDetection contract', () => {
     expect(isSwitchFurniture({ getCatalogId: () => 'ha_light_dimmer' })).toBe(true)
     expect(isSwitchFurniture({ getCatalogId: () => 'ha_light_bulb' })).toBe(false)
     expect(isSwitchFurniture({ getCatalogId: () => 'ha_sensor_temperature' })).toBe(false)
+    expect(isSwitchFurniture({ getCatalogId: () => 'ha_climate_ac' })).toBe(false)
+  })
+
+  it('identifies climate / air conditioner furniture accurately without false positives', () => {
+    expect(isSmartDeviceFurniture({ getCatalogId: () => 'ha_climate_ac' })).toBe(true)
+    expect(isClimateFurniture({ getCatalogId: () => 'ha_climate_ac' })).toBe(true)
+    expect(isClimateFurniture({ getProperty: (k: string) => (k === 'catalogId' ? 'ha_climate_ac' : null), getName: () => 'AC Sala' })).toBe(true)
+    expect(isClimateFurniture({ getName: () => 'Mitsubishi Air Conditioner' })).toBe(true)
+    expect(isClimateFurniture({ getCatalogId: () => 'ha_sensor_temperature', getName: () => 'Temp Sensor' })).toBe(false)
+    expect(isClimateFurniture({ getCatalogId: () => 'sh3d_armchair', getName: () => 'Backrest Surface' })).toBe(false)
   })
 })

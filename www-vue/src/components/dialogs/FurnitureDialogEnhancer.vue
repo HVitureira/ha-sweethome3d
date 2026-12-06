@@ -5,13 +5,16 @@
       <!-- HA Entity ID — shown for all smart devices -->
       <template v-if="store.isSmartDevice">
         <div class="label-cell ha-only">
-          <div>🏠 HA Entity ID:</div>
+          <div>{{ store.isClimateDevice ? '❄️ HA Climate Entity:' : '🏠 HA Entity ID:' }}</div>
         </div>
         <div class="ha-only">
           <EntitySelector
             :model-value="store.haEntityId"
-            placeholder="sensor.living_room_temperature"
-            hint="Enter the Home Assistant entity_id for this smart device"
+            :placeholder="store.isClimateDevice ? 'climate.living_room_ac' : 'sensor.living_room_temperature'"
+            :hint="store.isClimateDevice
+              ? 'Select your Home Assistant climate.* entity (e.g. Mitsubishi MELCloud)'
+              : 'Enter the Home Assistant entity_id for this smart device'"
+            :preferred-domain="store.isClimateDevice ? 'climate' : ''"
             @update:model-value="onEntityIdChange"
           />
         </div>
@@ -27,6 +30,7 @@
             :model-value="store.controlsEntityId"
             placeholder="light.bedroom_ceiling"
             hint="The light entity this switch controls (e.g., light.bedroom_ceiling)"
+            preferred-domain="light"
             @update:model-value="onControlsEntityChange"
           />
         </div>

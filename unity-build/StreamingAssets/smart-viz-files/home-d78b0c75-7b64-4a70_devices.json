@@ -326,6 +326,27 @@
         "volume": true,
         "boundedByWalls": false
       }
+    },
+    {
+      "id": "device_7",
+      "name": "Living Room Air Conditioner (Mitsubishi AY)",
+      "type": "air_conditioner",
+      "catalogId": "ha_climate_ac",
+      "position": {
+        "x": 12.9,
+        "y": 2.05,
+        "z": 8.75
+      },
+      "rotation": {
+        "y": 180
+      },
+      "isIoTDevice": true,
+      "dimensions": {
+        "width": 0.8,
+        "height": 0.3,
+        "depth": 0.25
+      },
+      "haEntityId": "climate.melcloudhome_fd33_8665_climate"
     }
   ],
   "rooms": [
@@ -410,7 +431,7 @@
     }
   ],
   "metadata": {
-    "deviceCount": 7,
+    "deviceCount": 8,
     "roomCount": 1,
     "wallCount": 4
   }

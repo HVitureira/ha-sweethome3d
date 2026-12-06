@@ -237,7 +237,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     })
   })
 
-  it('maps all 12 DefaultFurnitureCatalog.json HA devices to exact Unity DeviceCategory types even when renamed', () => {
+  it('maps all 13 DefaultFurnitureCatalog.json HA devices to exact Unity DeviceCategory types even when renamed', () => {
     const { UnityExportUtilities } = loadExporters()
 
     const expectedTypes: Array<[string, string]> = [
@@ -253,6 +253,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       ['ha_switch_plug', 'smart_plug'],
       ['ha_switch_regular', 'switch'],
       ['ha_switch_pressure', 'switch'],
+      ['ha_climate_ac', 'air_conditioner'],
     ]
 
     for (const [catalogId, expectedType] of expectedTypes) {
@@ -433,5 +434,124 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     const missingCalls = fetchMock.mock.calls.filter(([u]) => u === 'lib/resources/models/missing.zip')
     expect(sensorCalls).toHaveLength(1)
     expect(missingCalls).toHaveLength(1)
+  })
+
+  it('exports Smart Air Conditioner (ha_climate_ac) with climate entity, meter dimensions, and elevation while ignoring ordinary furniture', () => {
+    const { UnityExportUtilities } = loadExporters()
+
+    const acPiece = {
+      getCatalogId: () => null,
+      getName: () => 'AC Sala Mitsubishi',
+      getCreator: () => 'HA',
+      getX: () => 400,
+      getY: () => 120,
+      getElevation: () => 210,
+      getAngle: () => Math.PI,
+      getWidth: () => 80,
+      getDepth: () => 25,
+      getHeight: () => 30,
+      getProperty: (k: string) => {
+        if (k === 'catalogId') return 'ha_climate_ac'
+        if (k === 'haEntityId') return 'climate.sala_mitsubishi_ay'
+        return null
+      },
+      getModel: () => null,
+    }
+
+    const ordinaryPiece = makePiece({ catalogId: 'sh3d_chair', name: 'Backrest Chair' })
+
+    const exported = UnityExportUtilities.extractDeviceMetadata({
+      getFurniture: () => [ordinaryPiece, acPiece],
+      getRooms: () => [],
+      getWalls: () => [],
+    })
+
+    expect(exported.devices).toHaveLength(1)
+    expect(exported.devices[0]).toMatchObject({
+      name: 'AC Sala Mitsubishi',
+      catalogId: 'ha_climate_ac',
+      type: 'air_conditioner',
+      isIoTDevice: true,
+      haEntityId: 'climate.sala_mitsubishi_ay',
+      position: { x: 4, y: 2.1, z: 1.2 },
+      dimensions: { width: 0.8, height: 0.3, depth: 0.25 },
+    })
+    expect(exported.devices[0].rotation.y).toBeCloseTo(180, 5)
+  })
+
+  it('routes climate.* entities to air_conditioner and exports AC geometry uniformly alongside other furniture', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    }))
+
+    class StubZip {
+      private hasBuf: boolean
+      constructor(buf?: ArrayBuffer) {
+        this.hasBuf = Boolean(buf && buf.byteLength > 0)
+      }
+      file(arg: string | RegExp) {
+        if (arg instanceof RegExp && this.hasBuf) {
+          return [
+            {
+              name: 'ac.obj',
+              asText: () => 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n',
+              asUint8Array: () => new Uint8Array(),
+            },
+          ]
+        }
+        return []
+      }
+      generate() {
+        return new Blob(['zip'], { type: 'application/zip' })
+      }
+    }
+
+    const { UnityExportUtilities } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+
+    const acPiece = makePiece({
+      catalogId: null,
+      name: 'Unidade Parede',
+      creator: 'HA',
+      props: { haEntityId: 'climate.melcloudhome_fd33_8665_climate' },
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/ha-air-conditioner.zip!/ha-air-conditioner.obj',
+    })
+    const sofaPiece = makePiece({
+      catalogId: 'sh3d_sofa',
+      name: 'Sofa',
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/sofa.zip!/sofa.obj',
+    })
+
+    // Custom/renamed piece with climate.* entity still maps to air_conditioner
+    expect(UnityExportUtilities.getDeviceType(null, acPiece)).toBe('air_conditioner')
+
+    const mockHome = {
+      getName: () => 'ac-uniform-export-test',
+      getWallHeight: () => 250,
+      getWalls: () => [
+        {
+          getXStart: () => 0,
+          getYStart: () => 0,
+          getXEnd: () => 400,
+          getYEnd: () => 0,
+          getHeight: () => 250,
+          getThickness: () => 10,
+        },
+      ],
+      getRooms: () => [],
+      getFurniture: () => [sofaPiece, acPiece],
+    }
+
+    // exportForUnity exports AC geometry through the exact same OBJ pipeline as all other furniture
+    // and also writes the AC device record into _devices.json.
+    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'ac-uniform-export-test', {
+      download: false,
+    })
+    expect(unityResult.success).toBe(true)
+    expect(unityResult.devices).toBe(1)
+    const unityUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(unityUrls).toContain('lib/resources/models/sofa.zip')
+    expect(unityUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
   })
 })

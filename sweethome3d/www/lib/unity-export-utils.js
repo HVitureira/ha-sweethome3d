@@ -388,7 +388,7 @@ class UnityExportUtilities {
       'sensor', 'temperature', 'humidity', 'motion', 'light',
       'camera', 'thermostat', 'switch', 'dimmer', 'plug',
       'speaker', 'display', 'monitor', 'detector', 'bulb',
-      'lock', 'hub'
+      'lock', 'hub', 'air conditioner', 'climate', 'hvac'
     ];
 
     const rawName = (piece && typeof piece.getName === 'function') ? piece.getName() : '';
@@ -455,6 +455,14 @@ class UnityExportUtilities {
         settings.startSpeed = 1.5;
         settings.startSize = 0.03;
         break;
+
+      case 'air_conditioner':
+        settings.color = { r: 0.22, g: 0.74, b: 0.97, a: 0.45 }; // Cool cyan airflow default
+        settings.emissionRate = 40;
+        settings.startSpeed = 2.2;
+        settings.startSize = 0.12;
+        settings.particleLifetime = 1.8;
+        break;
     }
     
     return settings;
@@ -482,10 +490,23 @@ class UnityExportUtilities {
       ha_light_dimmer: 'dimmer',
       ha_switch_plug: 'smart_plug',
       ha_switch_regular: 'switch',
-      ha_switch_pressure: 'switch'
+      ha_switch_pressure: 'switch',
+      ha_climate_ac: 'air_conditioner'
     };
     if (id && catalogTypeMap[id]) {
       return catalogTypeMap[id];
+    }
+
+    // 1b. Explicit climate.* HA entity assignment always routes to air_conditioner
+    if (piece) {
+      try {
+        if (typeof piece.getProperty === 'function') {
+          const haEntityId = piece.getProperty('haEntityId');
+          if (typeof haEntityId === 'string' && haEntityId.toLowerCase().startsWith('climate.')) {
+            return 'air_conditioner';
+          }
+        }
+      } catch (e) { /* ignore */ }
     }
 
     const rawName = (piece && typeof piece.getName === 'function') ? piece.getName() : '';
@@ -519,6 +540,10 @@ class UnityExportUtilities {
     if (combined.includes('camera')) {
       return 'camera';
     }
+    if (combined.includes('air_conditioner') || combined.includes('air conditioner') ||
+        combined.includes('climate') || combined.includes('hvac')) {
+      return 'air_conditioner';
+    }
     if (combined.includes('thermostat')) {
       return 'thermostat';
     }
@@ -551,6 +576,7 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
     public GameObject lightSensorPrefab;
     public GameObject cameraPrefab;
     public GameObject switchPrefab;
+    public GameObject airConditionerPrefab;
     public GameObject defaultDevicePrefab;
     
     [Header("Runtime")]
@@ -681,6 +707,8 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
             case "dimmer":
             case "smart_plug":
                 return switchPrefab;
+            case "air_conditioner":
+                return airConditionerPrefab != null ? airConditionerPrefab : defaultDevicePrefab;
             default:
                 return defaultDevicePrefab;
         }
