@@ -208,7 +208,7 @@ async function exportForUnity() {
       const proceedNoDevices = await askConfirm({
         title: 'No Smart Devices Found',
         message:
-          'No smart devices were found in the floor plan. Add smart devices from the Smart Sensors, Smart Lights, or Smart Switches catalog categories before exporting, or continue to export geometry only.',
+          'No smart devices were found in the floor plan. Add smart devices from the Smart Sensors, Smart Lights, Smart Switches, or Smart Thermostats catalog categories before exporting, or continue to export geometry only.',
         cancelLabel: 'Cancel',
         confirmLabel: 'Export Anyway',
       })

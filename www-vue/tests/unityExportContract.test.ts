@@ -478,4 +478,87 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     })
     expect(exported.devices[0].rotation.y).toBeCloseTo(180, 5)
   })
+
+  it('routes climate.* entities to air_conditioner and skips AC baked OBJ geometry only during Unity export so Unity SmartAirConditioner.prefab renders cleanly', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    }))
+
+    class StubZip {
+      private hasBuf: boolean
+      constructor(buf?: ArrayBuffer) {
+        this.hasBuf = Boolean(buf && buf.byteLength > 0)
+      }
+      file(arg: string | RegExp) {
+        if (arg instanceof RegExp && this.hasBuf) {
+          return [
+            {
+              name: 'ac.obj',
+              asText: () => 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n',
+              asUint8Array: () => new Uint8Array(),
+            },
+          ]
+        }
+        return []
+      }
+      generate() {
+        return new Blob(['zip'], { type: 'application/zip' })
+      }
+    }
+
+    const { UnityExportUtilities, OBJExporter } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+
+    const acPiece = makePiece({
+      catalogId: null,
+      name: 'Unidade Parede',
+      creator: 'HA',
+      props: { haEntityId: 'climate.melcloudhome_fd33_8665_climate' },
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/ha-air-conditioner.zip!/ha-air-conditioner.obj',
+    })
+    const sofaPiece = makePiece({
+      catalogId: 'sh3d_sofa',
+      name: 'Sofa',
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/sofa.zip!/sofa.obj',
+    })
+
+    // Custom/renamed piece with climate.* entity still maps to air_conditioner
+    expect(UnityExportUtilities.getDeviceType(null, acPiece)).toBe('air_conditioner')
+
+    const mockHome = {
+      getName: () => 'ac-prefab-test',
+      getWallHeight: () => 250,
+      getWalls: () => [
+        {
+          getXStart: () => 0,
+          getYStart: () => 0,
+          getXEnd: () => 400,
+          getYEnd: () => 0,
+          getHeight: () => 250,
+          getThickness: () => 10,
+        },
+      ],
+      getRooms: () => [],
+      getFurniture: () => [sofaPiece, acPiece],
+    }
+
+    // 1. exportForUnity MUST skip baking the AC into _geometry.zip (Unity spawns SmartAirConditioner.prefab)
+    //    while still exporting the AC into _devices.json and still baking ordinary furniture.
+    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'ac-prefab-test', {
+      download: false,
+    })
+    expect(unityResult.success).toBe(true)
+    expect(unityResult.devices).toBe(1)
+    const unityUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(unityUrls).toContain('lib/resources/models/sofa.zip')
+    expect(unityUrls).not.toContain('lib/resources/models/ha-air-conditioner.zip')
+
+    // 2. Standalone OBJExporter.exportToOBJ (e.g., Export to OBJ button) STILL includes the AC mesh.
+    fetchMock.mockClear()
+    const standaloneExporter = new OBJExporter()
+    await standaloneExporter.exportToOBJ(mockHome, null, 'standalone.zip', { download: false })
+    const standaloneUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(standaloneUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
+  })
 })

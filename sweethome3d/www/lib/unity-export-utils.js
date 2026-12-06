@@ -106,7 +106,7 @@ class UnityExportUtilities {
         home,
         component3D,
         geometryFileName,
-        { download: shouldDownload }
+        { download: shouldDownload, skipPrefabManagedDevices: true }
       );
 
       if (geometryResult && geometryResult.blob) {
@@ -497,6 +497,18 @@ class UnityExportUtilities {
       return catalogTypeMap[id];
     }
 
+    // 1b. Explicit climate.* HA entity assignment always routes to air_conditioner
+    if (piece) {
+      try {
+        if (typeof piece.getProperty === 'function') {
+          const haEntityId = piece.getProperty('haEntityId');
+          if (typeof haEntityId === 'string' && haEntityId.toLowerCase().startsWith('climate.')) {
+            return 'air_conditioner';
+          }
+        }
+      } catch (e) { /* ignore */ }
+    }
+
     const rawName = (piece && typeof piece.getName === 'function') ? piece.getName() : '';
     const name = (typeof rawName === 'string' ? rawName : '').toLowerCase();
     const combined = name + ' ' + id;
@@ -564,6 +576,7 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
     public GameObject lightSensorPrefab;
     public GameObject cameraPrefab;
     public GameObject switchPrefab;
+    public GameObject airConditionerPrefab;
     public GameObject defaultDevicePrefab;
     
     [Header("Runtime")]
@@ -695,6 +708,7 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
             case "smart_plug":
                 return switchPrefab;
             case "air_conditioner":
+                return airConditionerPrefab != null ? airConditionerPrefab : defaultDevicePrefab;
             default:
                 return defaultDevicePrefab;
         }

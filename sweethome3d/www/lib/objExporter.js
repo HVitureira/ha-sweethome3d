@@ -67,6 +67,7 @@ class OBJExporter {
     const safeFilename = (typeof filename === 'string' && filename.trim()) ? filename.trim() : 'home.zip';
     const finalFilename = safeFilename.endsWith('.zip') ? safeFilename : safeFilename + '.zip';
     const shouldDownload = options.download !== false;
+    this._skipPrefabManagedDevices = Boolean(options.skipPrefabManagedDevices);
 
     this.reset();
 
@@ -169,6 +170,39 @@ class OBJExporter {
   }
 
   /**
+   * Returns true for devices whose 3D mesh is instantiated from a dedicated Unity prefab
+   * (e.g., SmartAirConditioner.prefab) when exporting for Unity, avoiding duplicate baked
+   * OBJ geometry or bounding-box overlap while preserving standalone "Export to OBJ" fidelity.
+   */
+  _isUnityPrefabManagedDevice(piece) {
+    if (!piece) return false;
+    try {
+      if (typeof UnityExportUtilities !== 'undefined' &&
+          typeof UnityExportUtilities.getDeviceType === 'function') {
+        const catalogId = typeof UnityExportUtilities.resolveCatalogId === 'function'
+          ? UnityExportUtilities.resolveCatalogId(piece)
+          : (typeof piece.getCatalogId === 'function' ? piece.getCatalogId() : null);
+        if (UnityExportUtilities.getDeviceType(catalogId, piece) === 'air_conditioner') {
+          return true;
+        }
+      }
+      const directId = typeof piece.getCatalogId === 'function' ? piece.getCatalogId() : null;
+      if (typeof directId === 'string' && directId.toLowerCase().startsWith('ha_climate')) {
+        return true;
+      }
+      if (typeof piece.getProperty === 'function') {
+        const entityId = piece.getProperty('haEntityId');
+        if (typeof entityId === 'string' && entityId.toLowerCase().startsWith('climate.')) {
+          return true;
+        }
+      }
+    } catch (e) {
+      // Ignore untyped SH3D property errors
+    }
+    return false;
+  }
+
+  /**
    * Export all elements from home
    */
   async exportHome(home, component3D) {
@@ -211,6 +245,9 @@ class OBJExporter {
         // Phase 1: Resolve model URLs and prepare metadata (synchronous)
         const furnitureItems = [];
         for (let i = 0; i < furniture.length; i++) {
+          if (this._skipPrefabManagedDevices && this._isUnityPrefabManagedDevice(furniture[i])) {
+            continue;
+          }
           furnitureItems.push({ piece: furniture[i], name: `furniture_${i}` });
         }
 
