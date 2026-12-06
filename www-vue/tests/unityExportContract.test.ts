@@ -554,4 +554,110 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     expect(unityUrls).toContain('lib/resources/models/sofa.zip')
     expect(unityUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
   })
+
+  it('exports Shelly BLU Motion multi-entity metadata (haEntityId, illuminanceEntityId, batteryEntityId) and skips baked motion mesh only in exportForUnity', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    }))
+
+    class StubZip {
+      private hasBuf: boolean
+      constructor(buf?: ArrayBuffer) {
+        this.hasBuf = Boolean(buf && buf.byteLength > 0)
+      }
+      file(arg: string | RegExp) {
+        if (arg instanceof RegExp && this.hasBuf) {
+          return [
+            {
+              name: 'mesh.obj',
+              asText: () => 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n',
+              asUint8Array: () => new Uint8Array(),
+            },
+          ]
+        }
+        return []
+      }
+      generate() {
+        return new Blob(['zip'], { type: 'application/zip' })
+      }
+    }
+
+    const { UnityExportUtilities, OBJExporter } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+
+    const motionPiece = makePiece({
+      catalogId: 'ha_sensor_motion_light',
+      name: 'Hallway Shelly BLU Motion',
+      creator: 'HA',
+      x: 1060,
+      y: 880,
+      elev: 205,
+      props: {
+        haEntityId: 'binary_sensor.sbmo_003z_aa82_motion',
+        illuminanceEntityId: 'sensor.sbmo_003z_aa82_illuminance',
+        batteryEntityId: 'sensor.sbmo_003z_aa82_battery',
+      },
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/ha-sensor-motion-light.zip!/ha-sensor-motion-light.obj',
+    })
+    const sofaPiece = makePiece({
+      catalogId: 'sh3d_sofa',
+      name: 'Sofa',
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/sofa.zip!/sofa.obj',
+    })
+
+    // 1. Metadata contract includes all three linked Shelly BLU Motion entities
+    const metadata = UnityExportUtilities.extractDeviceMetadata({
+      getFurniture: () => [sofaPiece, motionPiece],
+      getRooms: () => [],
+      getWalls: () => [],
+    })
+    expect(metadata.devices).toHaveLength(1)
+    expect(metadata.devices[0]).toMatchObject({
+      name: 'Hallway Shelly BLU Motion',
+      type: 'motion_sensor',
+      catalogId: 'ha_sensor_motion_light',
+      haEntityId: 'binary_sensor.sbmo_003z_aa82_motion',
+      illuminanceEntityId: 'sensor.sbmo_003z_aa82_illuminance',
+      batteryEntityId: 'sensor.sbmo_003z_aa82_battery',
+      position: { x: 10.6, y: 2.05, z: 8.8 },
+    })
+
+    // Also verify renamed piece with binary_sensor.*_motion routes to motion_sensor
+    const renamedMotion = makePiece({
+      catalogId: null,
+      name: 'Custom Wall Puck',
+      props: { haEntityId: 'binary_sensor.sbmo_003z_aa82_motion' },
+    })
+    expect(UnityExportUtilities.getDeviceType(null, renamedMotion)).toBe('motion_sensor')
+
+    const mockHome = {
+      getName: () => 'motion-export-test',
+      getWallHeight: () => 250,
+      getWalls: () => [],
+      getRooms: () => [],
+      getFurniture: () => [sofaPiece, motionPiece],
+    }
+
+    // 2. exportForUnity passes skipPrefabManagedDevices: true -> motion mesh skipped, sofa kept
+    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'motion-export-test', {
+      download: false,
+    })
+    expect(unityResult.success).toBe(true)
+    expect(unityResult.devices).toBe(1)
+    const unityUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(unityUrls).toContain('lib/resources/models/sofa.zip')
+    expect(unityUrls).not.toContain('lib/resources/models/ha-sensor-motion-light.zip')
+
+    // 3. Standalone OBJExporter.exportToOBJ keeps motion sensor geometry intact
+    fetchMock.mockClear()
+    const standaloneExporter = new OBJExporter()
+    const objResult = await standaloneExporter.exportToOBJ(mockHome, null, 'standalone.zip', {
+      download: false,
+    })
+    expect(objResult.success).toBe(true)
+    const standaloneUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(standaloneUrls).toContain('lib/resources/models/sofa.zip')
+    expect(standaloneUrls).toContain('lib/resources/models/ha-sensor-motion-light.zip')
+  })
 })

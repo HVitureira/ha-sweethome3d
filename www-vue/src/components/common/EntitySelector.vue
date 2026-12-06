@@ -58,10 +58,12 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   hint?: string
   preferredDomain?: string
+  preferredKeywords?: string[]
 }>(), {
   placeholder: '',
   hint: '',
   preferredDomain: '',
+  preferredKeywords: () => [],
 })
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
@@ -88,15 +90,27 @@ const filtered = computed(() => {
     : source
 
   const domainPrefix = props.preferredDomain ? `${props.preferredDomain.toLowerCase()}.` : ''
-  if (!domainPrefix) return matched.slice(0, 100)
+  const keywords = (props.preferredKeywords ?? []).map((kw) => kw.toLowerCase()).filter(Boolean)
+  if (!domainPrefix && keywords.length === 0) return matched.slice(0, 100)
 
-  const preferred: HAEntity[] = []
+  const domainAndKeyword: HAEntity[] = []
+  const domainOnly: HAEntity[] = []
+  const keywordOnly: HAEntity[] = []
   const others: HAEntity[] = []
+
   for (const entity of matched) {
-    if (entity.entity_id.startsWith(domainPrefix)) preferred.push(entity)
+    const idLower = entity.entity_id.toLowerCase()
+    const nameLower = entity.friendly_name.toLowerCase()
+    const inDomain = domainPrefix ? idLower.startsWith(domainPrefix) : false
+    const hasKeyword = keywords.length > 0 && keywords.some((kw) => idLower.includes(kw) || nameLower.includes(kw))
+
+    if (inDomain && hasKeyword) domainAndKeyword.push(entity)
+    else if (inDomain) domainOnly.push(entity)
+    else if (hasKeyword) keywordOnly.push(entity)
     else others.push(entity)
   }
-  return [...preferred, ...others].slice(0, 100)
+
+  return [...domainAndKeyword, ...domainOnly, ...keywordOnly, ...others].slice(0, 100)
 })
 
 async function loadEntities(force = false) {

@@ -99,14 +99,14 @@ class UnityExportUtilities {
       const shouldDownload = options.download !== false;
       const files = [];
 
-      // 1. Export 3D geometry to OBJ
+      // 1. Export 3D geometry to OBJ (skip prefab-managed motion sensor meshes for Unity)
       const objExporter = new OBJExporter();
       const geometryFileName = `${safeBaseName}_geometry.zip`;
       const geometryResult = await objExporter.exportToOBJ(
         home,
         component3D,
         geometryFileName,
-        { download: shouldDownload }
+        { download: shouldDownload, skipPrefabManagedDevices: true }
       );
 
       if (geometryResult && geometryResult.blob) {
@@ -276,6 +276,23 @@ class UnityExportUtilities {
             deviceData.switchType = switchType; // "fixed" or "pressure"
           }
 
+          // Add optional linked illuminance and battery entities (e.g. Shelly BLU Motion SBMO-003Z)
+          let illuminanceEntityId = null;
+          let batteryEntityId = null;
+          try {
+            if (typeof piece.getProperty === 'function') {
+              illuminanceEntityId = piece.getProperty('illuminanceEntityId');
+              batteryEntityId = piece.getProperty('batteryEntityId');
+            }
+          } catch (e) { /* ok */ }
+
+          if (illuminanceEntityId && illuminanceEntityId.length > 0) {
+            deviceData.illuminanceEntityId = illuminanceEntityId;
+          }
+          if (batteryEntityId && batteryEntityId.length > 0) {
+            deviceData.batteryEntityId = batteryEntityId;
+          }
+
           devices.push(deviceData);
           deviceIndex++;
         }
@@ -376,7 +393,12 @@ class UnityExportUtilities {
       // 4. Explicit HA custom properties assigned via FurnitureDialogEnhancer
       try {
         if (typeof piece.getProperty === 'function') {
-          if (piece.getProperty('haEntityId') || piece.getProperty('controlsEntityId')) {
+          if (
+            piece.getProperty('haEntityId') ||
+            piece.getProperty('controlsEntityId') ||
+            piece.getProperty('illuminanceEntityId') ||
+            piece.getProperty('batteryEntityId')
+          ) {
             return true;
           }
         }
@@ -497,13 +519,22 @@ class UnityExportUtilities {
       return catalogTypeMap[id];
     }
 
-    // 1b. Explicit climate.* HA entity assignment always routes to air_conditioner
+    // 1b. Explicit HA entity domain routing (climate.* -> air_conditioner, motion binary_sensor.* -> motion_sensor)
     if (piece) {
       try {
         if (typeof piece.getProperty === 'function') {
           const haEntityId = piece.getProperty('haEntityId');
-          if (typeof haEntityId === 'string' && haEntityId.toLowerCase().startsWith('climate.')) {
-            return 'air_conditioner';
+          if (typeof haEntityId === 'string') {
+            const entityLower = haEntityId.toLowerCase();
+            if (entityLower.startsWith('climate.')) {
+              return 'air_conditioner';
+            }
+            if (
+              entityLower.startsWith('binary_sensor.') &&
+              (entityLower.includes('motion') || entityLower.includes('occupancy') || entityLower.includes('presence') || entityLower.includes('pir'))
+            ) {
+              return 'motion_sensor';
+            }
           }
         }
       } catch (e) { /* ignore */ }
@@ -677,6 +708,8 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
         tracker.haEntityId = device.haEntityId;  // Home Assistant entity ID
         tracker.controlsEntityId = device.controlsEntityId;
         tracker.switchType = device.switchType;
+        tracker.illuminanceEntityId = device.illuminanceEntityId;
+        tracker.batteryEntityId = device.batteryEntityId;
         
         instantiatedDevices.Add(deviceObj);
         
@@ -737,6 +770,8 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
         public string haEntityId;  // Home Assistant entity ID (optional)
         public string controlsEntityId;
         public string switchType;
+        public string illuminanceEntityId;
+        public string batteryEntityId;
     }
     
     [System.Serializable]
@@ -778,6 +813,10 @@ public class IoTDeviceTracker : MonoBehaviour
     [Header("Switch Configuration")]
     public string controlsEntityId;
     public string switchType;
+
+    [Header("Motion Sensor Linked Entities")]
+    public string illuminanceEntityId;
+    public string batteryEntityId;
     
     [Header("MQTT Integration")]
     public string mqttTopic;
