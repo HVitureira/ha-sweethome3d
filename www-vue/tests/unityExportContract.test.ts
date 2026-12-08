@@ -555,7 +555,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     expect(unityUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
   })
 
-  it('exports Shelly BLU Motion multi-entity metadata (haEntityId, illuminanceEntityId, batteryEntityId) and skips baked motion mesh only in exportForUnity', async () => {
+  it('exports Shelly BLU Motion multi-entity metadata (haEntityId, illuminanceEntityId, batteryEntityId) and exports motion geometry uniformly alongside other furniture', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -584,7 +584,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       }
     }
 
-    const { UnityExportUtilities, OBJExporter } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+    const { UnityExportUtilities } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
 
     const motionPiece = makePiece({
       catalogId: 'ha_sensor_motion_light',
@@ -639,7 +639,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       getFurniture: () => [sofaPiece, motionPiece],
     }
 
-    // 2. exportForUnity passes skipPrefabManagedDevices: true -> motion mesh skipped, sofa kept
+    // 2. exportForUnity exports motion sensor geometry uniformly alongside other furniture
     const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'motion-export-test', {
       download: false,
     })
@@ -647,17 +647,6 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     expect(unityResult.devices).toBe(1)
     const unityUrls = fetchMock.mock.calls.map(([u]) => u)
     expect(unityUrls).toContain('lib/resources/models/sofa.zip')
-    expect(unityUrls).not.toContain('lib/resources/models/ha-sensor-motion-light.zip')
-
-    // 3. Standalone OBJExporter.exportToOBJ keeps motion sensor geometry intact
-    fetchMock.mockClear()
-    const standaloneExporter = new OBJExporter()
-    const objResult = await standaloneExporter.exportToOBJ(mockHome, null, 'standalone.zip', {
-      download: false,
-    })
-    expect(objResult.success).toBe(true)
-    const standaloneUrls = fetchMock.mock.calls.map(([u]) => u)
-    expect(standaloneUrls).toContain('lib/resources/models/sofa.zip')
-    expect(standaloneUrls).toContain('lib/resources/models/ha-sensor-motion-light.zip')
+    expect(unityUrls).toContain('lib/resources/models/ha-sensor-motion-light.zip')
   })
 })

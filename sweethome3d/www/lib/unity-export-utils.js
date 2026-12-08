@@ -99,14 +99,14 @@ class UnityExportUtilities {
       const shouldDownload = options.download !== false;
       const files = [];
 
-      // 1. Export 3D geometry to OBJ (skip prefab-managed motion sensor meshes for Unity)
+      // 1. Export 3D geometry to OBJ
       const objExporter = new OBJExporter();
       const geometryFileName = `${safeBaseName}_geometry.zip`;
       const geometryResult = await objExporter.exportToOBJ(
         home,
         component3D,
         geometryFileName,
-        { download: shouldDownload, skipPrefabManagedDevices: true }
+        { download: shouldDownload }
       );
 
       if (geometryResult && geometryResult.blob) {

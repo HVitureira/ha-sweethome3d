@@ -67,7 +67,6 @@ class OBJExporter {
     const safeFilename = (typeof filename === 'string' && filename.trim()) ? filename.trim() : 'home.zip';
     const finalFilename = safeFilename.endsWith('.zip') ? safeFilename : safeFilename + '.zip';
     const shouldDownload = options.download !== false;
-    this._skipPrefabManagedDevices = Boolean(options.skipPrefabManagedDevices);
 
     this.reset();
 
@@ -170,33 +169,6 @@ class OBJExporter {
   }
 
   /**
-   * Returns true for motion sensor devices whose 3D mesh is instantiated from a dedicated
-   * Unity prefab (SmartMotionSensor.prefab) during exportForUnity, avoiding duplicate baked
-   * OBJ geometry while keeping SweetHome3D's 2D/3D editor and standalone "Export to OBJ" intact.
-   */
-  _isUnityPrefabManagedDevice(piece) {
-    if (!piece) return false;
-    try {
-      if (typeof UnityExportUtilities !== 'undefined' &&
-          typeof UnityExportUtilities.getDeviceType === 'function') {
-        const catalogId = typeof UnityExportUtilities.resolveCatalogId === 'function'
-          ? UnityExportUtilities.resolveCatalogId(piece)
-          : (typeof piece.getCatalogId === 'function' ? piece.getCatalogId() : null);
-        if (UnityExportUtilities.getDeviceType(catalogId, piece) === 'motion_sensor') {
-          return true;
-        }
-      }
-      const directId = typeof piece.getCatalogId === 'function' ? piece.getCatalogId() : null;
-      if (typeof directId === 'string' && directId.toLowerCase().startsWith('ha_sensor_motion')) {
-        return true;
-      }
-    } catch (e) {
-      // Ignore untyped SH3D property errors
-    }
-    return false;
-  }
-
-  /**
    * Export all elements from home
    */
   async exportHome(home, component3D) {
@@ -239,9 +211,6 @@ class OBJExporter {
         // Phase 1: Resolve model URLs and prepare metadata (synchronous)
         const furnitureItems = [];
         for (let i = 0; i < furniture.length; i++) {
-          if (this._skipPrefabManagedDevices && this._isUnityPrefabManagedDevice(furniture[i])) {
-            continue;
-          }
           furnitureItems.push({ piece: furniture[i], name: `furniture_${i}` });
         }
 
