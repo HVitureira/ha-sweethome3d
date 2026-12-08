@@ -5,6 +5,7 @@ import {
   isSwitchFurniture,
   isClimateFurniture,
   isMotionSensorFurniture,
+  isMotionLightSensorFurniture,
 } from '@/utils/deviceDetection'
 import { getCustomProperty, setCustomProperty } from '@/services/furnitureService'
 
@@ -28,6 +29,9 @@ export const useFurnitureStore = defineStore('furniture', () => {
   )
   const isMotionSensor = computed(() =>
     activeController.value ? isMotionSensorFurniture(activeController.value) : false,
+  )
+  const isMotionLightSensor = computed(() =>
+    activeController.value ? isMotionLightSensorFurniture(activeController.value) : false,
   )
 
   function loadFromController(controller: SH3DFurniture): void {
@@ -76,6 +80,7 @@ export const useFurnitureStore = defineStore('furniture', () => {
     isSwitchDevice,
     isClimateDevice,
     isMotionSensor,
+    isMotionLightSensor,
     loadFromController,
     commitProperty,
     flushPendingProps,

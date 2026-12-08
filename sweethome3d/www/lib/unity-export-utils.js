@@ -276,7 +276,7 @@ class UnityExportUtilities {
             deviceData.switchType = switchType; // "fixed" or "pressure"
           }
 
-          // Add optional linked illuminance and battery entities (e.g. Shelly BLU Motion SBMO-003Z)
+          // Add optional linked illuminance (combo Motion & Light sensors only) and battery entities
           let illuminanceEntityId = null;
           let batteryEntityId = null;
           try {
@@ -286,7 +286,11 @@ class UnityExportUtilities {
             }
           } catch (e) { /* ok */ }
 
-          if (illuminanceEntityId && illuminanceEntityId.length > 0) {
+          if (
+            illuminanceEntityId &&
+            illuminanceEntityId.length > 0 &&
+            (deviceData.type === 'motion_light_sensor' || deviceData.type === 'light_sensor')
+          ) {
             deviceData.illuminanceEntityId = illuminanceEntityId;
           }
           if (batteryEntityId && batteryEntityId.length > 0) {
@@ -464,6 +468,7 @@ class UnityExportUtilities {
         break;
         
       case 'motion_sensor':
+      case 'motion_light_sensor':
         settings.color = { r: 0.2, g: 1.0, b: 0.3, a: 0.5 }; // Green
         settings.emissionRate = 5;
         settings.startSpeed = 2.0;
@@ -505,7 +510,7 @@ class UnityExportUtilities {
       ha_sensor_temp_humidity: 'temperature_sensor',
       ha_sensor_humidity: 'humidity_sensor',
       ha_sensor_motion: 'motion_sensor',
-      ha_sensor_motion_light: 'motion_sensor',
+      ha_sensor_motion_light: 'motion_light_sensor',
       ha_sensor_light: 'light_sensor',
       ha_light_bulb: 'light',
       ha_light_ceiling: 'light',
@@ -519,7 +524,7 @@ class UnityExportUtilities {
       return catalogTypeMap[id];
     }
 
-    // 1b. Explicit HA entity domain routing (climate.* -> air_conditioner, motion binary_sensor.* -> motion_sensor)
+    // 1b. Explicit HA entity domain routing (climate.* -> air_conditioner, motion binary_sensor.* -> motion_sensor / motion_light_sensor)
     if (piece) {
       try {
         if (typeof piece.getProperty === 'function') {
@@ -533,7 +538,16 @@ class UnityExportUtilities {
               entityLower.startsWith('binary_sensor.') &&
               (entityLower.includes('motion') || entityLower.includes('occupancy') || entityLower.includes('presence') || entityLower.includes('pir'))
             ) {
-              return 'motion_sensor';
+              const linkedLux = piece.getProperty('illuminanceEntityId');
+              const pieceName = (typeof piece.getName === 'function' ? piece.getName() : '') || '';
+              const nameLower = typeof pieceName === 'string' ? pieceName.toLowerCase() : '';
+              const hasLightCue =
+                (typeof linkedLux === 'string' && linkedLux.trim().length > 0) ||
+                nameLower.includes('light') ||
+                nameLower.includes('lux') ||
+                nameLower.includes('luminance') ||
+                nameLower.includes('illuminance');
+              return hasLightCue ? 'motion_light_sensor' : 'motion_sensor';
             }
           }
         }
@@ -551,6 +565,14 @@ class UnityExportUtilities {
       return 'humidity_sensor';
     }
     if (combined.includes('motion') || combined.includes('pir')) {
+      if (
+        combined.includes('light') ||
+        combined.includes('lux') ||
+        combined.includes('luminance') ||
+        combined.includes('illuminance')
+      ) {
+        return 'motion_light_sensor';
+      }
       return 'motion_sensor';
     }
     if (combined.includes('light') && combined.includes('sensor')) {
@@ -731,6 +753,7 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
             case "humidity_sensor":
                 return humiditySensorPrefab;
             case "motion_sensor":
+            case "motion_light_sensor":
                 return motionSensorPrefab;
             case "light_sensor":
                 return lightSensorPrefab;

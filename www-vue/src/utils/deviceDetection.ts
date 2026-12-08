@@ -92,6 +92,42 @@ export function isMotionSensorFurniture(furniture: SH3DFurniture): boolean {
   }
 }
 
+/**
+ * True only for combo Motion + Illuminance/Light sensors (#106 ha_sensor_motion_light),
+ * never for standalone motion-only sensors (#104 ha_sensor_motion).
+ */
+export function isMotionLightSensorFurniture(furniture: SH3DFurniture): boolean {
+  try {
+    const catalogId = resolveCatalogId(furniture)?.toLowerCase() ?? ''
+    if (catalogId === 'ha_sensor_motion_light') {
+      return true
+    }
+    if (catalogId === 'ha_sensor_motion') {
+      return false
+    }
+    if (
+      catalogId.includes('motion') &&
+      (catalogId.includes('light') || catalogId.includes('lux') || catalogId.includes('illuminance'))
+    ) {
+      return true
+    }
+    const name = furniture.getName?.()?.toLowerCase() ?? ''
+    const hasMotion =
+      name.includes('motion') ||
+      name.includes('pir') ||
+      name.includes('occupancy') ||
+      name.includes('presence')
+    const hasLight =
+      name.includes('light') ||
+      name.includes('lux') ||
+      name.includes('luminance') ||
+      name.includes('illuminance')
+    return hasMotion && hasLight
+  } catch {
+    return false
+  }
+}
+
 export interface MotionSiblingSuggestions {
   illuminanceEntityId?: string
   batteryEntityId?: string

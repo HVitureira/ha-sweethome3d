@@ -5,6 +5,7 @@ import {
   isSwitchFurniture,
   isClimateFurniture,
   isMotionSensorFurniture,
+  isMotionLightSensorFurniture,
   suggestSiblingMotionEntities,
 } from '../src/utils/deviceDetection'
 
@@ -54,13 +55,21 @@ describe('deviceDetection contract', () => {
     expect(isClimateFurniture({ getCatalogId: () => 'sh3d_armchair', getName: () => 'Backrest Surface' })).toBe(false)
   })
 
-  it('identifies motion / PIR sensor furniture accurately without false positives', () => {
+  it('identifies motion / PIR sensor furniture and separates motion-only (#104) from motion+light (#106)', () => {
     expect(isMotionSensorFurniture({ getCatalogId: () => 'ha_sensor_motion' })).toBe(true)
     expect(isMotionSensorFurniture({ getCatalogId: () => 'ha_sensor_motion_light' })).toBe(true)
     expect(isMotionSensorFurniture({ getName: () => 'Hallway PIR Sensor' })).toBe(true)
     expect(isMotionSensorFurniture({ getName: () => 'Living Room Occupancy' })).toBe(true)
     expect(isMotionSensorFurniture({ getCatalogId: () => 'ha_sensor_temperature', getName: () => 'Temp Sensor' })).toBe(false)
     expect(isMotionSensorFurniture({ getCatalogId: () => 'ha_climate_ac', getName: () => 'Air Conditioner' })).toBe(false)
+
+    // Only #106 combo motion+light sensors expose illuminance binding
+    expect(isMotionLightSensorFurniture({ getCatalogId: () => 'ha_sensor_motion' })).toBe(false)
+    expect(isMotionLightSensorFurniture({ getCatalogId: () => 'ha_sensor_motion', getName: () => 'Motion Sensor' })).toBe(false)
+    expect(isMotionLightSensorFurniture({ getCatalogId: () => 'ha_sensor_motion_light' })).toBe(true)
+    expect(isMotionLightSensorFurniture({ getName: () => 'Hallway Motion & Light Sensor' })).toBe(true)
+    expect(isMotionLightSensorFurniture({ getName: () => 'PIR Illuminance Sensor' })).toBe(true)
+    expect(isMotionLightSensorFurniture({ getName: () => 'Hallway Motion Sensor' })).toBe(false)
   })
 
   it('auto-suggests matching sibling illuminance and battery entities for Shelly BLU Motion and generic PIRs', () => {

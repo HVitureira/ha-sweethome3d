@@ -19,12 +19,12 @@
         </div>
       </template>
 
-      <!-- Linked Illuminance + Battery entities — motion sensors only -->
-      <template v-if="store.isMotionSensor">
-        <div class="label-cell ha-motion-only">
+      <!-- Linked Illuminance entity — combo Motion & Light sensors (#106) only -->
+      <template v-if="store.isMotionLightSensor">
+        <div class="label-cell ha-motion-light-only">
           <div>☀️ Illuminance Entity:</div>
         </div>
-        <div class="ha-motion-only">
+        <div class="ha-motion-light-only">
           <EntitySelector
             :model-value="store.illuminanceEntityId"
             placeholder="sensor.sbmo_003z_aa82_illuminance"
@@ -34,7 +34,10 @@
             @update:model-value="onIlluminanceEntityChange"
           />
         </div>
+      </template>
 
+      <!-- Linked Battery entity — both Motion (#104) and Motion & Light (#106) sensors -->
+      <template v-if="store.isMotionSensor">
         <div class="label-cell ha-motion-only">
           <div>🔋 Battery Entity:</div>
         </div>
@@ -151,6 +154,7 @@ async function maybeSuggestMotionSiblings(motionEntityId: string): Promise<void>
     const suggestions = suggestSiblingMotionEntities(motionEntityId, allEntities)
 
     if (
+      store.isMotionLightSensor &&
       suggestions.illuminanceEntityId &&
       (!store.illuminanceEntityId || store.illuminanceEntityId === lastAutoIlluminance.value)
     ) {
