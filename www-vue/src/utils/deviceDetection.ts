@@ -70,59 +70,29 @@ export function isClimateFurniture(furniture: SH3DFurniture): boolean {
   }
 }
 
+const MOTION_KEYWORD_RE = /motion|pir|occupancy|presence/i
+const LIGHT_KEYWORD_RE = /light|lux|luminance|illuminance/i
+const MOTION_SUFFIX_RE = /_(motion|occupancy|presence|pir|movement)$/i
+
 export function isMotionSensorFurniture(furniture: SH3DFurniture): boolean {
   try {
     const catalogId = resolveCatalogId(furniture)?.toLowerCase() ?? ''
-    if (
-      catalogId === 'ha_sensor_motion' ||
-      catalogId === 'ha_sensor_motion_light' ||
-      catalogId.startsWith('ha_sensor_motion')
-    ) {
-      return true
-    }
-    const name = furniture.getName?.()?.toLowerCase() ?? ''
-    return (
-      name.includes('motion') ||
-      name.includes('pir') ||
-      name.includes('occupancy') ||
-      name.includes('presence')
-    )
+    if (catalogId.startsWith('ha_sensor_motion')) return true
+    return MOTION_KEYWORD_RE.test(furniture.getName?.() ?? '')
   } catch {
     return false
   }
 }
 
-/**
- * True only for combo Motion + Illuminance/Light sensors (#106 ha_sensor_motion_light),
- * never for standalone motion-only sensors (#104 ha_sensor_motion).
- */
+/** True only for combo Motion + Light sensors (#106), never standalone motion (#104). */
 export function isMotionLightSensorFurniture(furniture: SH3DFurniture): boolean {
   try {
     const catalogId = resolveCatalogId(furniture)?.toLowerCase() ?? ''
-    if (catalogId === 'ha_sensor_motion_light') {
-      return true
-    }
-    if (catalogId === 'ha_sensor_motion') {
-      return false
-    }
-    if (
-      catalogId.includes('motion') &&
-      (catalogId.includes('light') || catalogId.includes('lux') || catalogId.includes('illuminance'))
-    ) {
-      return true
-    }
-    const name = furniture.getName?.()?.toLowerCase() ?? ''
-    const hasMotion =
-      name.includes('motion') ||
-      name.includes('pir') ||
-      name.includes('occupancy') ||
-      name.includes('presence')
-    const hasLight =
-      name.includes('light') ||
-      name.includes('lux') ||
-      name.includes('luminance') ||
-      name.includes('illuminance')
-    return hasMotion && hasLight
+    if (catalogId === 'ha_sensor_motion_light') return true
+    if (catalogId === 'ha_sensor_motion') return false
+    if (catalogId.includes('motion') && LIGHT_KEYWORD_RE.test(catalogId)) return true
+    const name = furniture.getName?.() ?? ''
+    return MOTION_KEYWORD_RE.test(name) && LIGHT_KEYWORD_RE.test(name)
   } catch {
     return false
   }
@@ -133,13 +103,9 @@ export interface MotionSiblingSuggestions {
   batteryEntityId?: string
 }
 
-const MOTION_SUFFIX_RE = /_(motion|occupancy|presence|pir|movement)$/i
-
 /**
- * Given a primary motion binary_sensor entity (e.g. `binary_sensor.sbmo_003z_aa82_motion`),
- * find matching sibling illuminance (`sensor.<stem>_illuminance` / `_lux`) and battery
- * (`sensor.<stem>_battery`) entities from the Home Assistant entity list.
- * Non-restrictive helper used only to pre-fill empty optional fields.
+ * Matches sibling `sensor.<stem>_*` illuminance and battery entities from a primary motion entity
+ * (e.g. `binary_sensor.sbmo_003z_aa82_motion`) to pre-fill empty optional fields.
  */
 export function suggestSiblingMotionEntities(
   motionEntityId: string,
@@ -148,61 +114,36 @@ export function suggestSiblingMotionEntities(
   const trimmed = motionEntityId.trim().toLowerCase()
   if (!trimmed || entities.length === 0) return {}
 
-  const dotIdx = trimmed.indexOf('.')
-  const objectId = dotIdx >= 0 ? trimmed.slice(dotIdx + 1) : trimmed
-  const stem = objectId.replace(MOTION_SUFFIX_RE, '')
-  if (!stem || stem === objectId) {
-    // Still allow exact stem matching if the entity had no standard suffix
-    if (!objectId) return {}
+  const objectId = trimmed.includes('.') ? trimmed.slice(trimmed.indexOf('.') + 1) : trimmed
+  const stem = objectId.replace(MOTION_SUFFIX_RE, '') || objectId
+  const prefix = `sensor.${stem}_`
+
+  const prefixed = new Map<string, string>()
+  for (const { entity_id } of entities) {
+    const lower = entity_id?.toLowerCase()
+    if (lower?.startsWith(prefix)) prefixed.set(lower, entity_id)
   }
+  if (prefixed.size === 0) return {}
 
-  const effectiveStem = stem || objectId
-  const prefix = `sensor.${effectiveStem}_`
-  const sensorIds = new Set<string>()
-  const matchingPrefixed: string[] = []
-
-  for (const entity of entities) {
-    const id = entity.entity_id?.toLowerCase()
-    if (!id || !id.startsWith('sensor.')) continue
-    sensorIds.add(id)
-    if (id.startsWith(prefix)) {
-      matchingPrefixed.push(entity.entity_id)
+  const pick = (suffixes: string[], fallback: (lower: string) => boolean): string | undefined => {
+    for (const suffix of suffixes) {
+      const hit = prefixed.get(prefix + suffix)
+      if (hit) return hit
     }
-  }
-
-  const findExact = (candidates: string[]): string | undefined => {
-    for (const candidate of candidates) {
-      if (sensorIds.has(candidate)) {
-        const original = entities.find((e) => e.entity_id.toLowerCase() === candidate)
-        return original?.entity_id ?? candidate
-      }
+    for (const [lower, original] of prefixed) {
+      if (fallback(lower)) return original
     }
     return undefined
   }
 
-  const illuminanceEntityId =
-    findExact([
-      `${prefix}illuminance`,
-      `${prefix}illuminance_lux`,
-      `${prefix}lux`,
-      `${prefix}light_level`,
-      `${prefix}brightness`,
-    ]) ??
-    matchingPrefixed.find((id) => {
-      const lower = id.toLowerCase()
-      return lower.includes('illuminance') || lower.includes('lux') || lower.includes('light_level')
-    })
-
-  const batteryEntityId =
-    findExact([
-      `${prefix}battery`,
-      `${prefix}battery_level`,
-      `${prefix}battery_percent`,
-    ]) ??
-    matchingPrefixed.find((id) => {
-      const lower = id.toLowerCase()
-      return lower.includes('battery') && !lower.includes('voltage') && !lower.includes('low')
-    })
-
-  return { illuminanceEntityId, batteryEntityId }
+  return {
+    illuminanceEntityId: pick(
+      ['illuminance', 'illuminance_lux', 'lux', 'light_level', 'brightness'],
+      (id) => id.includes('illuminance') || id.includes('lux') || id.includes('light_level'),
+    ),
+    batteryEntityId: pick(
+      ['battery', 'battery_level', 'battery_percent'],
+      (id) => id.includes('battery') && !id.includes('voltage') && !id.includes('low'),
+    ),
+  }
 }

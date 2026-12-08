@@ -534,19 +534,12 @@ class UnityExportUtilities {
             if (entityLower.startsWith('climate.')) {
               return 'air_conditioner';
             }
-            if (
-              entityLower.startsWith('binary_sensor.') &&
-              (entityLower.includes('motion') || entityLower.includes('occupancy') || entityLower.includes('presence') || entityLower.includes('pir'))
-            ) {
+            if (entityLower.startsWith('binary_sensor.') && /motion|occupancy|presence|pir/.test(entityLower)) {
               const linkedLux = piece.getProperty('illuminanceEntityId');
               const pieceName = (typeof piece.getName === 'function' ? piece.getName() : '') || '';
-              const nameLower = typeof pieceName === 'string' ? pieceName.toLowerCase() : '';
               const hasLightCue =
                 (typeof linkedLux === 'string' && linkedLux.trim().length > 0) ||
-                nameLower.includes('light') ||
-                nameLower.includes('lux') ||
-                nameLower.includes('luminance') ||
-                nameLower.includes('illuminance');
+                (typeof pieceName === 'string' && /light|lux|luminance|illuminance/i.test(pieceName));
               return hasLightCue ? 'motion_light_sensor' : 'motion_sensor';
             }
           }
@@ -565,15 +558,7 @@ class UnityExportUtilities {
       return 'humidity_sensor';
     }
     if (combined.includes('motion') || combined.includes('pir')) {
-      if (
-        combined.includes('light') ||
-        combined.includes('lux') ||
-        combined.includes('luminance') ||
-        combined.includes('illuminance')
-      ) {
-        return 'motion_light_sensor';
-      }
-      return 'motion_sensor';
+      return /light|lux|luminance|illuminance/.test(combined) ? 'motion_light_sensor' : 'motion_sensor';
     }
     if (combined.includes('light') && combined.includes('sensor')) {
       return 'light_sensor';

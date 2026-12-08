@@ -2,24 +2,24 @@
   <Teleport v-if="dialogOpen && teleportTarget" :to="(teleportTarget as unknown as string)">
     <div class="ha-vue-enhancer">
 
-      <!-- HA Entity ID — shown for all smart devices -->
+      <!-- HA Entity ID: shown for all smart devices -->
       <template v-if="store.isSmartDevice">
         <div class="label-cell ha-only">
-          <div>{{ primaryEntityLabel }}</div>
+          <div>{{ primaryField.label }}</div>
         </div>
         <div class="ha-only">
           <EntitySelector
             :model-value="store.haEntityId"
-            :placeholder="primaryEntityPlaceholder"
-            :hint="primaryEntityHint"
-            :preferred-domain="primaryPreferredDomain"
-            :preferred-keywords="primaryPreferredKeywords"
+            :placeholder="primaryField.placeholder"
+            :hint="primaryField.hint"
+            :preferred-domain="primaryField.domain"
+            :preferred-keywords="primaryField.keywords"
             @update:model-value="onEntityIdChange"
           />
         </div>
       </template>
 
-      <!-- Linked Illuminance entity — combo Motion & Light sensors (#106) only -->
+      <!-- Linked Illuminance entity: combo Motion & Light sensors (#106) only -->
       <template v-if="store.isMotionLightSensor">
         <div class="label-cell ha-motion-light-only">
           <div>☀️ Illuminance Entity:</div>
@@ -27,7 +27,7 @@
         <div class="ha-motion-light-only">
           <EntitySelector
             :model-value="store.illuminanceEntityId"
-            placeholder="sensor.sbmo_003z_aa82_illuminance"
+            placeholder="sensor.living_room_illuminance"
             hint="Optional lux/illuminance sensor (auto-suggested from sibling entities; editable)"
             preferred-domain="sensor"
             :preferred-keywords="['illuminance', 'lux', 'light_level']"
@@ -36,7 +36,7 @@
         </div>
       </template>
 
-      <!-- Linked Battery entity — both Motion (#104) and Motion & Light (#106) sensors -->
+      <!-- Linked Battery entity: both Motion (#104) and Motion & Light (#106) sensors -->
       <template v-if="store.isMotionSensor">
         <div class="label-cell ha-motion-only">
           <div>🔋 Battery Entity:</div>
@@ -44,7 +44,7 @@
         <div class="ha-motion-only">
           <EntitySelector
             :model-value="store.batteryEntityId"
-            placeholder="sensor.sbmo_003z_aa82_battery"
+            placeholder="sensor.living_room_battery"
             hint="Optional battery % sensor (auto-suggested from sibling entities; editable)"
             preferred-domain="sensor"
             :preferred-keywords="['battery']"
@@ -114,45 +114,38 @@ watch(
   },
 )
 
-const primaryEntityLabel = computed(() => {
-  if (store.isClimateDevice) return '❄️ HA Climate Entity:'
-  if (store.isMotionSensor) return '🏃 HA Motion Entity:'
-  return '🏠 HA Entity ID:'
-})
-
-const primaryEntityPlaceholder = computed(() => {
-  if (store.isClimateDevice) return 'climate.living_room_ac'
-  if (store.isMotionSensor) return 'binary_sensor.sbmo_003z_aa82_motion'
-  return 'sensor.living_room_temperature'
-})
-
-const primaryEntityHint = computed(() => {
+const primaryField = computed(() => {
   if (store.isClimateDevice) {
-    return 'Select your Home Assistant climate.* entity (e.g. Mitsubishi MELCloud)'
+    return {
+      label: '❄️ HA Climate Entity:',
+      placeholder: 'climate.living_room_ac',
+      hint: 'Select your Home Assistant climate.* entity (e.g. Mitsubishi MELCloud)',
+      domain: 'climate',
+      keywords: [] as string[],
+    }
   }
   if (store.isMotionSensor) {
-    return 'Select your Home Assistant binary_sensor.* motion entity (e.g. Shelly BLU Motion)'
+    return {
+      label: '🏃 HA Motion Entity:',
+      placeholder: 'binary_sensor.living_room_motion',
+      hint: 'Select your Home Assistant binary_sensor.* motion entity (e.g. Shelly BLU Motion)',
+      domain: 'binary_sensor',
+      keywords: ['motion', 'occupancy', 'presence', 'pir'],
+    }
   }
-  return 'Enter the Home Assistant entity_id for this smart device'
-})
-
-const primaryPreferredDomain = computed(() => {
-  if (store.isClimateDevice) return 'climate'
-  if (store.isMotionSensor) return 'binary_sensor'
-  return ''
-})
-
-const primaryPreferredKeywords = computed(() => {
-  if (store.isMotionSensor) return ['motion', 'occupancy', 'presence', 'pir']
-  return []
+  return {
+    label: '🏠 HA Entity ID:',
+    placeholder: 'sensor.living_room_temperature',
+    hint: 'Enter the Home Assistant entity_id for this smart device',
+    domain: '',
+    keywords: [] as string[],
+  }
 })
 
 async function maybeSuggestMotionSiblings(motionEntityId: string): Promise<void> {
   if (!store.isMotionSensor || !motionEntityId.trim()) return
   try {
-    const allEntities = await fetchEntities()
-    const suggestions = suggestSiblingMotionEntities(motionEntityId, allEntities)
-
+    const suggestions = suggestSiblingMotionEntities(motionEntityId, await fetchEntities())
     if (
       store.isMotionLightSensor &&
       suggestions.illuminanceEntityId &&
@@ -162,7 +155,6 @@ async function maybeSuggestMotionSiblings(motionEntityId: string): Promise<void>
       store.commitProperty('illuminanceEntityId', suggestions.illuminanceEntityId)
       lastAutoIlluminance.value = suggestions.illuminanceEntityId
     }
-
     if (
       suggestions.batteryEntityId &&
       (!store.batteryEntityId || store.batteryEntityId === lastAutoBattery.value)
@@ -172,7 +164,7 @@ async function maybeSuggestMotionSiblings(motionEntityId: string): Promise<void>
       lastAutoBattery.value = suggestions.batteryEntityId
     }
   } catch {
-    // HA entities unavailable — manual entry still works without interruption
+    // HA entities unavailable; manual entry still works
   }
 }
 
