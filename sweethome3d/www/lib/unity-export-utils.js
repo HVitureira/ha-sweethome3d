@@ -276,6 +276,27 @@ class UnityExportUtilities {
             deviceData.switchType = switchType; // "fixed" or "pressure"
           }
 
+          // Add optional linked illuminance (combo Motion & Light sensors only) and battery entities
+          let illuminanceEntityId = null;
+          let batteryEntityId = null;
+          try {
+            if (typeof piece.getProperty === 'function') {
+              illuminanceEntityId = piece.getProperty('illuminanceEntityId');
+              batteryEntityId = piece.getProperty('batteryEntityId');
+            }
+          } catch (e) { /* ok */ }
+
+          if (
+            illuminanceEntityId &&
+            illuminanceEntityId.length > 0 &&
+            (deviceData.type === 'motion_light_sensor' || deviceData.type === 'light_sensor')
+          ) {
+            deviceData.illuminanceEntityId = illuminanceEntityId;
+          }
+          if (batteryEntityId && batteryEntityId.length > 0) {
+            deviceData.batteryEntityId = batteryEntityId;
+          }
+
           devices.push(deviceData);
           deviceIndex++;
         }
@@ -376,7 +397,12 @@ class UnityExportUtilities {
       // 4. Explicit HA custom properties assigned via FurnitureDialogEnhancer
       try {
         if (typeof piece.getProperty === 'function') {
-          if (piece.getProperty('haEntityId') || piece.getProperty('controlsEntityId')) {
+          if (
+            piece.getProperty('haEntityId') ||
+            piece.getProperty('controlsEntityId') ||
+            piece.getProperty('illuminanceEntityId') ||
+            piece.getProperty('batteryEntityId')
+          ) {
             return true;
           }
         }
@@ -442,6 +468,7 @@ class UnityExportUtilities {
         break;
         
       case 'motion_sensor':
+      case 'motion_light_sensor':
         settings.color = { r: 0.2, g: 1.0, b: 0.3, a: 0.5 }; // Green
         settings.emissionRate = 5;
         settings.startSpeed = 2.0;
@@ -483,7 +510,7 @@ class UnityExportUtilities {
       ha_sensor_temp_humidity: 'temperature_sensor',
       ha_sensor_humidity: 'humidity_sensor',
       ha_sensor_motion: 'motion_sensor',
-      ha_sensor_motion_light: 'motion_sensor',
+      ha_sensor_motion_light: 'motion_light_sensor',
       ha_sensor_light: 'light_sensor',
       ha_light_bulb: 'light',
       ha_light_ceiling: 'light',
@@ -497,13 +524,24 @@ class UnityExportUtilities {
       return catalogTypeMap[id];
     }
 
-    // 1b. Explicit climate.* HA entity assignment always routes to air_conditioner
+    // 1b. Explicit HA entity domain routing (climate.* -> air_conditioner, motion binary_sensor.* -> motion_sensor / motion_light_sensor)
     if (piece) {
       try {
         if (typeof piece.getProperty === 'function') {
           const haEntityId = piece.getProperty('haEntityId');
-          if (typeof haEntityId === 'string' && haEntityId.toLowerCase().startsWith('climate.')) {
-            return 'air_conditioner';
+          if (typeof haEntityId === 'string') {
+            const entityLower = haEntityId.toLowerCase();
+            if (entityLower.startsWith('climate.')) {
+              return 'air_conditioner';
+            }
+            if (entityLower.startsWith('binary_sensor.') && /motion|occupancy|presence|pir/.test(entityLower)) {
+              const linkedLux = piece.getProperty('illuminanceEntityId');
+              const pieceName = (typeof piece.getName === 'function' ? piece.getName() : '') || '';
+              const hasLightCue =
+                (typeof linkedLux === 'string' && linkedLux.trim().length > 0) ||
+                (typeof pieceName === 'string' && /light|lux|luminance|illuminance/i.test(pieceName));
+              return hasLightCue ? 'motion_light_sensor' : 'motion_sensor';
+            }
           }
         }
       } catch (e) { /* ignore */ }
@@ -520,7 +558,7 @@ class UnityExportUtilities {
       return 'humidity_sensor';
     }
     if (combined.includes('motion') || combined.includes('pir')) {
-      return 'motion_sensor';
+      return /light|lux|luminance|illuminance/.test(combined) ? 'motion_light_sensor' : 'motion_sensor';
     }
     if (combined.includes('light') && combined.includes('sensor')) {
       return 'light_sensor';
@@ -677,6 +715,8 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
         tracker.haEntityId = device.haEntityId;  // Home Assistant entity ID
         tracker.controlsEntityId = device.controlsEntityId;
         tracker.switchType = device.switchType;
+        tracker.illuminanceEntityId = device.illuminanceEntityId;
+        tracker.batteryEntityId = device.batteryEntityId;
         
         instantiatedDevices.Add(deviceObj);
         
@@ -698,6 +738,7 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
             case "humidity_sensor":
                 return humiditySensorPrefab;
             case "motion_sensor":
+            case "motion_light_sensor":
                 return motionSensorPrefab;
             case "light_sensor":
                 return lightSensorPrefab;
@@ -737,6 +778,8 @@ public class ${this.toPascalCase(baseName)}Importer : MonoBehaviour
         public string haEntityId;  // Home Assistant entity ID (optional)
         public string controlsEntityId;
         public string switchType;
+        public string illuminanceEntityId;
+        public string batteryEntityId;
     }
     
     [System.Serializable]
@@ -778,6 +821,10 @@ public class IoTDeviceTracker : MonoBehaviour
     [Header("Switch Configuration")]
     public string controlsEntityId;
     public string switchType;
+
+    [Header("Motion Sensor Linked Entities")]
+    public string illuminanceEntityId;
+    public string batteryEntityId;
     
     [Header("MQTT Integration")]
     public string mqttTopic;

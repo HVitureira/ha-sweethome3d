@@ -246,7 +246,7 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
       ['ha_sensor_temp_humidity', 'temperature_sensor'],
       ['ha_sensor_motion', 'motion_sensor'],
       ['ha_sensor_light', 'light_sensor'],
-      ['ha_sensor_motion_light', 'motion_sensor'],
+      ['ha_sensor_motion_light', 'motion_light_sensor'],
       ['ha_light_bulb', 'light'],
       ['ha_light_ceiling', 'light'],
       ['ha_light_dimmer', 'dimmer'],
@@ -553,5 +553,134 @@ describe('unity-export-utils.js -> smart-home-visualizer JSON contract', () => {
     const unityUrls = fetchMock.mock.calls.map(([u]) => u)
     expect(unityUrls).toContain('lib/resources/models/sofa.zip')
     expect(unityUrls).toContain('lib/resources/models/ha-air-conditioner.zip')
+  })
+
+  it('exports Shelly BLU Motion multi-entity metadata (haEntityId, illuminanceEntityId, batteryEntityId) and exports motion geometry uniformly alongside other furniture', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    }))
+
+    class StubZip {
+      private hasBuf: boolean
+      constructor(buf?: ArrayBuffer) {
+        this.hasBuf = Boolean(buf && buf.byteLength > 0)
+      }
+      file(arg: string | RegExp) {
+        if (arg instanceof RegExp && this.hasBuf) {
+          return [
+            {
+              name: 'mesh.obj',
+              asText: () => 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n',
+              asUint8Array: () => new Uint8Array(),
+            },
+          ]
+        }
+        return []
+      }
+      generate() {
+        return new Blob(['zip'], { type: 'application/zip' })
+      }
+    }
+
+    const { UnityExportUtilities } = loadExporters({ fetch: fetchMock, JSZip: StubZip })
+
+    const motionPiece = makePiece({
+      catalogId: 'ha_sensor_motion_light',
+      name: 'Hallway Shelly BLU Motion',
+      creator: 'HA',
+      x: 1060,
+      y: 880,
+      elev: 205,
+      props: {
+        haEntityId: 'binary_sensor.sbmo_003z_aa82_motion',
+        illuminanceEntityId: 'sensor.sbmo_003z_aa82_illuminance',
+        batteryEntityId: 'sensor.sbmo_003z_aa82_battery',
+      },
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/ha-sensor-motion-light.zip!/ha-sensor-motion-light.obj',
+    })
+    const sofaPiece = makePiece({
+      catalogId: 'sh3d_sofa',
+      name: 'Sofa',
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/sofa.zip!/sofa.obj',
+    })
+
+    // 1. Metadata contract separates #106 motion_light_sensor (motion + lux + battery)
+    //    from #104 motion_sensor (motion + optional battery only, omitting illuminanceEntityId)
+    const motionOnlyPiece = makePiece({
+      catalogId: 'ha_sensor_motion',
+      name: 'Garage Motion Sensor',
+      creator: 'HA',
+      x: 400,
+      y: 200,
+      elev: 220,
+      props: {
+        haEntityId: 'binary_sensor.garage_motion',
+        illuminanceEntityId: 'sensor.should_be_omitted_lux',
+        batteryEntityId: 'sensor.garage_battery',
+      },
+      modelUrl: 'jar:http://localhost:8099/lib/resources/models/ha-sensor-motion.zip!/ha-sensor-motion.obj',
+    })
+
+    const metadata = UnityExportUtilities.extractDeviceMetadata({
+      getFurniture: () => [sofaPiece, motionPiece, motionOnlyPiece],
+      getRooms: () => [],
+      getWalls: () => [],
+    })
+    expect(metadata.devices).toHaveLength(2)
+    expect(metadata.devices[0]).toMatchObject({
+      name: 'Hallway Shelly BLU Motion',
+      type: 'motion_light_sensor',
+      catalogId: 'ha_sensor_motion_light',
+      haEntityId: 'binary_sensor.sbmo_003z_aa82_motion',
+      illuminanceEntityId: 'sensor.sbmo_003z_aa82_illuminance',
+      batteryEntityId: 'sensor.sbmo_003z_aa82_battery',
+      position: { x: 10.6, y: 2.05, z: 8.8 },
+    })
+    expect(metadata.devices[1]).toMatchObject({
+      name: 'Garage Motion Sensor',
+      type: 'motion_sensor',
+      catalogId: 'ha_sensor_motion',
+      haEntityId: 'binary_sensor.garage_motion',
+      batteryEntityId: 'sensor.garage_battery',
+    })
+    expect(metadata.devices[1].illuminanceEntityId).toBeUndefined()
+
+    // Verify renamed piece routing: motion-only vs motion+illuminance
+    const renamedMotionOnly = makePiece({
+      catalogId: null,
+      name: 'Custom Wall Puck',
+      props: { haEntityId: 'binary_sensor.sbmo_003z_aa82_motion' },
+    })
+    expect(UnityExportUtilities.getDeviceType(null, renamedMotionOnly)).toBe('motion_sensor')
+
+    const renamedMotionLight = makePiece({
+      catalogId: null,
+      name: 'Custom Wall Puck',
+      props: {
+        haEntityId: 'binary_sensor.sbmo_003z_aa82_motion',
+        illuminanceEntityId: 'sensor.sbmo_003z_aa82_illuminance',
+      },
+    })
+    expect(UnityExportUtilities.getDeviceType(null, renamedMotionLight)).toBe('motion_light_sensor')
+
+    const mockHome = {
+      getName: () => 'motion-export-test',
+      getWallHeight: () => 250,
+      getWalls: () => [],
+      getRooms: () => [],
+      getFurniture: () => [sofaPiece, motionPiece],
+    }
+
+    // 2. exportForUnity exports motion sensor geometry uniformly alongside other furniture
+    const unityResult = await UnityExportUtilities.exportForUnity(mockHome, null, 'motion-export-test', {
+      download: false,
+    })
+    expect(unityResult.success).toBe(true)
+    expect(unityResult.devices).toBe(1)
+    const unityUrls = fetchMock.mock.calls.map(([u]) => u)
+    expect(unityUrls).toContain('lib/resources/models/sofa.zip')
+    expect(unityUrls).toContain('lib/resources/models/ha-sensor-motion-light.zip')
   })
 })

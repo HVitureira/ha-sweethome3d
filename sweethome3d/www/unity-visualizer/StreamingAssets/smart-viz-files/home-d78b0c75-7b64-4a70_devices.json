@@ -347,6 +347,29 @@
         "depth": 0.25
       },
       "haEntityId": "climate.melcloudhome_fd33_8665_climate"
+    },
+    {
+      "id": "device_8",
+      "name": "Living Room Motion & Light Sensor (Shelly BLU)",
+      "type": "motion_light_sensor",
+      "catalogId": "ha_sensor_motion_light",
+      "position": {
+        "x": 10.6,
+        "y": 2.05,
+        "z": 8.8
+      },
+      "rotation": {
+        "y": 180
+      },
+      "isIoTDevice": true,
+      "dimensions": {
+        "width": 0.06,
+        "height": 0.05,
+        "depth": 0.06
+      },
+      "haEntityId": "binary_sensor.sbmo_003z_aa82_motion",
+      "illuminanceEntityId": "sensor.sbmo_003z_aa82_illuminance",
+      "batteryEntityId": "sensor.sbmo_003z_aa82_battery"
     }
   ],
   "rooms": [
@@ -431,7 +454,7 @@
     }
   ],
   "metadata": {
-    "deviceCount": 8,
+    "deviceCount": 9,
     "roomCount": 1,
     "wallCount": 4
   }
