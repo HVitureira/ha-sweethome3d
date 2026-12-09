@@ -253,7 +253,7 @@ async function runAiGeneration() {
       ? new Set(aiStore.topology.entities.map((e) => e.entity_id))
       : null
 
-    const enableTools = (aiStore.topology?.entities.length ?? 0) > 250
+    const enableTools = !anonymizer && (aiStore.topology?.entities.length ?? 0) > 250
 
     const res = await runWithSpecRepairLoop({
       initialMessages: messages,
@@ -320,11 +320,19 @@ function handleUndoApplied() {
 }
 
 async function handleSaveAndPreview3D() {
-  triggerSh3dSave()
-  const ok = await exportForUnity()
-  if (ok) {
-    aiStore.closeWizard()
-    void router.push('/visualizer')
+  // Close the wizard first so SweetHome3D's Save / Save As dialog is never hidden behind the modal backdrop
+  aiStore.closeWizard()
+  const startedSave = triggerSh3dSave(async () => {
+    const ok = await exportForUnity({ skipUnsavedWarning: true })
+    if (ok) {
+      void router.push('/visualizer')
+    }
+  })
+  if (!startedSave) {
+    const ok = await exportForUnity()
+    if (ok) {
+      void router.push('/visualizer')
+    }
   }
 }
 

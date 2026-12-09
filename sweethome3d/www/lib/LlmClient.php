@@ -123,6 +123,19 @@ class LlmClient
             return;
         }
 
+        // Reject non-canonical numeric / hex / octal IPv4 hostnames (e.g. 2887655425, 0xac1e2001, 0254.0.0.1)
+        // that bypass FILTER_VALIDATE_IP but are parsed as IPv4 literals by libcurl.
+        if (
+            preg_match('/^(?:0x[0-9a-f]+|\d+)$/i', $host) === 1
+            || preg_match('/^(?:0[0-7]+|0x[0-9a-f]+|\d+)(?:\.(?:0[0-7]+|0x[0-9a-f]+|\d+)){1,3}$/i', $host) === 1
+        ) {
+            throw new LlmClientException(
+                'SSRF_BLOCKED',
+                "Blocked non-canonical numeric IP hostname '{$host}'.",
+                400
+            );
+        }
+
         // Resolve DNS and inspect all A/AAAA records so DNS rebinding to supervisor/metadata is blocked
         $ips = [];
         $aRecords = @gethostbynamel($host);
@@ -171,11 +184,30 @@ class LlmClient
             return;
         }
 
-        // IPv6 checks (link-local fe80::/10, unspecified ::)
+        // IPv6 checks (IPv4-mapped ::ffff:x.x.x.x, link-local fe80::/10, unspecified ::)
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
-            $lower = strtolower($ip);
-            if ($lower === '::' || str_starts_with($lower, 'fe8') || str_starts_with($lower, 'fe9') || str_starts_with($lower, 'fea') || str_starts_with($lower, 'feb')) {
+            $bin = @inet_pton($ip);
+            if ($bin === false || strlen($bin) !== 16) {
+                throw new LlmClientException('SSRF_BLOCKED', "Invalid IPv6 address '{$ip}'.", 400);
+            }
+            // Unspecified :: (all 16 zero bytes)
+            if ($bin === str_repeat("\0", 16)) {
                 throw new LlmClientException('SSRF_BLOCKED', "Endpoint resolves to blocked IPv6 address '{$ip}'.", 400);
+            }
+            // Link-local fe80::/10 (first byte 0xfe, top 2 bits of second byte 0x80..0xbf)
+            $b0 = ord($bin[0]);
+            $b1 = ord($bin[1]);
+            if ($b0 === 0xFE && ($b1 & 0xC0) === 0x80) {
+                throw new LlmClientException('SSRF_BLOCKED', "Endpoint resolves to blocked IPv6 address '{$ip}'.", 400);
+            }
+            // IPv4-mapped IPv6 ::ffff:0:0/96 or deprecated IPv4-compatible ::/96 (excluding ::1 loopback)
+            $prefix10 = substr($bin, 0, 10);
+            $bytes10_11 = substr($bin, 10, 2);
+            if ($prefix10 === str_repeat("\0", 10) && ($bytes10_11 === "\xFF\xFF" || ($bytes10_11 === "\x00\x00" && substr($bin, 12, 4) !== "\x00\x00\x00\x01"))) {
+                $mappedV4 = @inet_ntop(substr($bin, 12, 4));
+                if (is_string($mappedV4) && $mappedV4 !== '') {
+                    self::assertIpAllowed($mappedV4);
+                }
             }
         }
     }
@@ -557,6 +589,9 @@ class LlmClient
         if ($toolSearch !== null) {
             $tools = ToolSearch::getToolDefinitions();
             for ($turn = 0; $turn < 4; $turn++) {
+                if (connection_aborted()) {
+                    return;
+                }
                 $toolPayload = [
                     'model' => $model,
                     'messages' => $workingMessages,
@@ -790,12 +825,13 @@ class LlmClient
 
             try {
                 $accText = '';
+                $accToolJson = '';
                 $usage = null;
                 self::streamCurlSse(
                     $url,
                     $headers,
                     $payload,
-                    function (string $dataLine) use ($emitSse, &$accText, &$usage): void {
+                    function (string $dataLine) use ($emitSse, &$accText, &$accToolJson, &$usage): void {
                         $evt = json_decode($dataLine, true);
                         if (!is_array($evt)) {
                             return;
@@ -807,14 +843,14 @@ class LlmClient
                                 $accText .= (string)$delta['text'];
                                 $emitSse('delta', ['text' => (string)$delta['text']]);
                             } elseif (($delta['type'] ?? '') === 'input_json_delta' && isset($delta['partial_json'])) {
-                                $accText .= (string)$delta['partial_json'];
+                                $accToolJson .= (string)$delta['partial_json'];
                                 $emitSse('delta', ['text' => (string)$delta['partial_json']]);
                             }
                         } elseif ($type === 'message_delta' && !empty($evt['usage'])) {
                             $usage = $evt['usage'];
                         }
                     },
-                    function (string $rawBody) use ($emitSse, &$accText): void {
+                    function (string $rawBody) use ($emitSse, &$accText, &$accToolJson): void {
                         $decoded = json_decode($rawBody, true);
                         if (!is_array($decoded) || !is_array($decoded['content'] ?? null)) {
                             return;
@@ -825,15 +861,16 @@ class LlmClient
                                 $emitSse('delta', ['text' => (string)$blk['text']]);
                             } elseif (($blk['type'] ?? '') === 'tool_use' && isset($blk['input'])) {
                                 $json = json_encode($blk['input'], JSON_UNESCAPED_SLASHES);
-                                $accText .= $json;
+                                $accToolJson .= $json;
                                 $emitSse('delta', ['text' => $json]);
                             }
                         }
                     }
                 );
 
-                if ($accText !== '') {
-                    $parsed = json_decode(self::stripJsonFences($accText), true);
+                $jsonCandidate = $accToolJson !== '' ? $accToolJson : $accText;
+                if ($jsonCandidate !== '') {
+                    $parsed = json_decode(self::stripJsonFences($jsonCandidate), true);
                     if (is_array($parsed)) {
                         $emitSse('json', ['data' => $parsed]);
                     }
@@ -844,7 +881,11 @@ class LlmClient
                 $emitSse('done', ['model' => $model, 'provider' => 'anthropic', 'mode' => $mode]);
                 return;
             } catch (LlmClientException $e) {
-                if ($mode !== 'plain' && ($e->httpStatus === 400 || $e->httpStatus === 422)) {
+                if (
+                    $mode !== 'plain'
+                    && $e->errorCode !== 'VISION_UNSUPPORTED'
+                    && ($e->httpStatus === 400 || $e->httpStatus === 422)
+                ) {
                     continue;
                 }
                 throw $e;
@@ -980,11 +1021,16 @@ class LlmClient
                     $nonSseBuf .= $chunk;
                     return strlen($chunk);
                 }
-                if (!$isSse && !str_contains($chunk, 'data:')) {
-                    $nonSseBuf .= $chunk;
-                    return strlen($chunk);
+                if (!$isSse) {
+                    $leading = ltrim($nonSseBuf . $chunk);
+                    $looksLikeSse = $nonSseBuf === ''
+                        && (str_starts_with($leading, 'data:') || str_starts_with($leading, 'event:'));
+                    if (!$looksLikeSse) {
+                        $nonSseBuf .= $chunk;
+                        return strlen($chunk);
+                    }
+                    $isSse = true;
                 }
-                $isSse = true;
                 $lineBuf .= $chunk;
                 while (($pos = strpos($lineBuf, "\n")) !== false) {
                     $line = trim(substr($lineBuf, 0, $pos));

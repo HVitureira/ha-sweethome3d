@@ -75,6 +75,8 @@ export interface HomeItemSpec {
   roomId?: string | null
   levelId?: string | null
   haEntityId?: string | null
+  illuminanceEntityId?: string | null
+  batteryEntityId?: string | null
   controlsEntityId?: string | null
   switchType?: 'regular' | 'pressure' | null
   displaySuffix?: string | null
@@ -196,6 +198,8 @@ export const HOME_SPEC_JSON_SCHEMA: Record<string, unknown> = {
           angleDeg: { type: ['number', 'null'] },
           roomId: { type: ['string', 'null'] },
           haEntityId: { type: ['string', 'null'] },
+          illuminanceEntityId: { type: ['string', 'null'] },
+          batteryEntityId: { type: ['string', 'null'] },
           controlsEntityId: { type: ['string', 'null'] },
           switchType: { type: ['string', 'null'] },
         },
@@ -286,7 +290,7 @@ export function extractHomeSpecFromLiveHome(home: SH3DHome | null | undefined): 
   }))
 
   const walls: HomeWallSpec[] = (home.getWalls?.() ?? []).map((w, idx) => ({
-    id: w.getId?.() || `wall_${idx}`,
+    id: w.getProperty?.('aiItemId') || w.getId?.() || `wall_${idx}`,
     x1: round3((w.getXStart?.() ?? 0) / scale),
     y1: round3((w.getYStart?.() ?? 0) / scale),
     x2: round3((w.getXEnd?.() ?? 0) / scale),
@@ -297,7 +301,7 @@ export function extractHomeSpecFromLiveHome(home: SH3DHome | null | undefined): 
   }))
 
   const rooms: HomeRoomSpec[] = (home.getRooms?.() ?? []).map((r, idx) => ({
-    id: r.getId?.() || `room_${idx}`,
+    id: r.getProperty?.('aiItemId') || r.getId?.() || `room_${idx}`,
     name: r.getName?.() || `Room ${idx + 1}`,
     points: (r.getPoints?.() ?? []).map((pt) => [round3((pt[0] ?? 0) / scale), round3((pt[1] ?? 0) / scale)]),
     levelId: r.getLevel?.()?.getId?.() ?? null,
@@ -329,6 +333,8 @@ export function extractHomeSpecFromLiveHome(home: SH3DHome | null | undefined): 
       items.push({
         ...base,
         haEntityId: p.getProperty?.('haEntityId') ?? p.properties?.haEntityId ?? null,
+        illuminanceEntityId: p.getProperty?.('illuminanceEntityId') ?? p.properties?.illuminanceEntityId ?? null,
+        batteryEntityId: p.getProperty?.('batteryEntityId') ?? p.properties?.batteryEntityId ?? null,
         controlsEntityId: p.getProperty?.('controlsEntityId') ?? p.properties?.controlsEntityId ?? null,
         switchType: (p.getProperty?.('switchType') as 'regular' | 'pressure' | null) ?? null,
         displaySuffix: p.getProperty?.('displaySuffix') ?? null,

@@ -292,12 +292,12 @@ export function useUnityExport() {
     }
   }
 
-  function triggerSh3dSave(): boolean {
+  function triggerSh3dSave(onSaved?: () => void): boolean {
     const app = window.application
     const home = getActiveHome(app)
     const ctrl = home ? app?.getHomeController?.(home) : null
     if (ctrl && typeof ctrl.save === 'function') {
-      ctrl.save()
+      ctrl.save(onSaved)
       return true
     }
     return false

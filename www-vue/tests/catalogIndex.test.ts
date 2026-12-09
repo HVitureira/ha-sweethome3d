@@ -51,6 +51,11 @@ describe('catalogIndex (113-item DefaultFurnitureCatalog.json)', () => {
     expect(index.resolveId('air_conditioner')).toBe('ha_climate_ac')
     expect(index.resolveId('front_door')).toBe('eTeks#frontDoor')
     expect(index.resolveId('totally_fake_hovercraft')).toBeNull()
+    // Short / hallucinated IDs must NEVER false-match via substring (e.g. 'ha' in 'armchair')
+    expect(index.resolveId('ha')).toBeNull()
+    expect(index.resolveId('a')).toBeNull()
+    expect(index.resolveId('in')).toBeNull()
+    expect(index.resolveId('xyz')).toBeNull()
   })
 
   it('extracts runtime FurnitureCatalog items using getId() || getProperty("catalogId")', () => {

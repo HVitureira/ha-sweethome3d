@@ -61,6 +61,9 @@ class HomeSpecSh3x
             if ($id === '') {
                 continue;
             }
+            $depthCm = (float)($raw["depth#{$i}"] ?? 50);
+            $wallThickCm = isset($raw["doorOrWindowWallThickness#{$i}"]) ? (float)$raw["doorOrWindowWallThickness#{$i}"] : null;
+            $wallDistCm = isset($raw["doorOrWindowWallDistance#{$i}"]) ? (float)$raw["doorOrWindowWallDistance#{$i}"] : null;
             $this->catalogById[$id] = [
                 'catalogId' => $id,
                 'name' => (string)($raw["name#{$i}"] ?? $id),
@@ -69,11 +72,14 @@ class HomeSpecSh3x
                 'model' => (string)($raw["model#{$i}"] ?? ''),
                 'icon' => (string)($raw["icon#{$i}"] ?? ''),
                 'widthCm' => (float)($raw["width#{$i}"] ?? 50),
-                'depthCm' => (float)($raw["depth#{$i}"] ?? 50),
+                'depthCm' => $depthCm,
                 'heightCm' => (float)($raw["height#{$i}"] ?? 50),
                 'elevationCm' => isset($raw["elevation#{$i}"]) ? (float)$raw["elevation#{$i}"] : 0.0,
                 'doorOrWindow' => ($raw["doorOrWindow#{$i}"] ?? 'false') === 'true',
                 'cutOutShape' => (string)($raw["doorOrWindowCutOutShape#{$i}"] ?? ''),
+                'wallThicknessRatio' => ($wallThickCm !== null && $depthCm > 0) ? ($wallThickCm / $depthCm) : null,
+                'wallDistanceRatio' => ($wallDistCm !== null && $depthCm > 0) ? ($wallDistCm / $depthCm) : null,
+                'modelRotation' => (string)($raw["modelRotation#{$i}"] ?? ''),
                 'movable' => ($raw["movable#{$i}"] ?? 'true') !== 'false',
             ];
         }
@@ -295,6 +301,8 @@ class HomeSpecSh3x
                     'height' => $el->hasAttribute('height') ? round(((float)$el->getAttribute('height')) / 100.0, 3) : null,
                     'levelId' => $el->getAttribute('level') ?: null,
                     'haEntityId' => $props['haEntityId'] ?? null,
+                    'illuminanceEntityId' => $props['illuminanceEntityId'] ?? null,
+                    'batteryEntityId' => $props['batteryEntityId'] ?? null,
                     'controlsEntityId' => $props['controlsEntityId'] ?? null,
                     'switchType' => $props['switchType'] ?? null,
                 ];
@@ -486,10 +494,19 @@ class HomeSpecSh3x
             $el->setAttribute('height', self::fmt($heightCm));
             $el->setAttribute('angle', self::fmt(deg2rad($angleDeg)));
             $el->setAttribute('movable', ($cat['movable'] ?? true) ? 'true' : 'false');
+            if ($cat && !empty($cat['modelRotation'])) {
+                $el->setAttribute('modelRotation', $cat['modelRotation']);
+            }
             if ($tag === 'doorOrWindow') {
                 $el->setAttribute('boundToWall', 'true');
                 if (!empty($cat['cutOutShape'])) {
                     $el->setAttribute('cutOutShape', $cat['cutOutShape']);
+                }
+                if ($cat && $cat['wallThicknessRatio'] !== null) {
+                    $el->setAttribute('wallThickness', self::fmt((float)$cat['wallThicknessRatio']));
+                }
+                if ($cat && $cat['wallDistanceRatio'] !== null) {
+                    $el->setAttribute('wallDistance', self::fmt((float)$cat['wallDistanceRatio']));
                 }
             }
 
@@ -514,6 +531,12 @@ class HomeSpecSh3x
             }
             if (!empty($entry['haEntityId'])) {
                 $props['haEntityId'] = (string)$entry['haEntityId'];
+            }
+            if (!empty($entry['illuminanceEntityId'])) {
+                $props['illuminanceEntityId'] = (string)$entry['illuminanceEntityId'];
+            }
+            if (!empty($entry['batteryEntityId'])) {
+                $props['batteryEntityId'] = (string)$entry['batteryEntityId'];
             }
             if (!empty($entry['controlsEntityId'])) {
                 $props['controlsEntityId'] = (string)$entry['controlsEntityId'];

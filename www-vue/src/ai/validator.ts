@@ -392,6 +392,30 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
       controlsEntityId = null
     }
 
+    let illuminanceEntityId =
+      typeof io.illuminanceEntityId === 'string' && io.illuminanceEntityId.trim() ? io.illuminanceEntityId.trim() : null
+    if (illuminanceEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(illuminanceEntityId)) {
+      warnings.push({
+        layer: 2,
+        severity: 'warning',
+        path: `items[${idx}].illuminanceEntityId`,
+        message: `Stripped unknown illuminanceEntityId '${illuminanceEntityId}' on '${id}'.`,
+      })
+      illuminanceEntityId = null
+    }
+
+    let batteryEntityId =
+      typeof io.batteryEntityId === 'string' && io.batteryEntityId.trim() ? io.batteryEntityId.trim() : null
+    if (batteryEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(batteryEntityId)) {
+      warnings.push({
+        layer: 2,
+        severity: 'warning',
+        path: `items[${idx}].batteryEntityId`,
+        message: `Stripped unknown batteryEntityId '${batteryEntityId}' on '${id}'.`,
+      })
+      batteryEntityId = null
+    }
+
     validItems.push({
       id,
       catalogId: resolvedCid,
@@ -406,6 +430,8 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
       roomId: typeof io.roomId === 'string' ? io.roomId : null,
       levelId: typeof io.levelId === 'string' ? io.levelId : null,
       haEntityId,
+      illuminanceEntityId,
+      batteryEntityId,
       controlsEntityId,
       switchType: io.switchType === 'regular' || io.switchType === 'pressure' ? io.switchType : null,
       displaySuffix: typeof io.displaySuffix === 'string' ? io.displaySuffix : null,
@@ -513,6 +539,16 @@ export function validateHomePatch(
         haEntityId = null
       }
       const elev = isFiniteNum(it.elevation) ? Math.max(0, Math.min(wallHeight, it.elevation)) : cat?.elevationM ?? 0
+      let illuminanceEntityId =
+        typeof it.illuminanceEntityId === 'string' && it.illuminanceEntityId.trim() ? it.illuminanceEntityId.trim() : null
+      if (illuminanceEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(illuminanceEntityId)) {
+        illuminanceEntityId = null
+      }
+      let batteryEntityId =
+        typeof it.batteryEntityId === 'string' && it.batteryEntityId.trim() ? it.batteryEntityId.trim() : null
+      if (batteryEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(batteryEntityId)) {
+        batteryEntityId = null
+      }
       validOps.push({
         op: 'add_item',
         item: {
@@ -524,6 +560,8 @@ export function validateHomePatch(
           elevation: round3(elev),
           angleDeg: isFiniteNum(it.angleDeg) ? it.angleDeg : 0,
           haEntityId,
+          illuminanceEntityId,
+          batteryEntityId,
           controlsEntityId: typeof it.controlsEntityId === 'string' ? it.controlsEntityId : null,
           switchType: it.switchType === 'regular' || it.switchType === 'pressure' ? it.switchType : null,
         },
@@ -578,17 +616,120 @@ export function validateHomePatch(
       return
     }
 
+    if (kind === 'add_room' && op.room && typeof op.room === 'object') {
+      const ro = op.room as Record<string, unknown>
+      const rawPts = Array.isArray(ro.points) ? ro.points : []
+      const pts: [number, number][] = []
+      for (const p of rawPts) {
+        if (Array.isArray(p) && p.length >= 2 && isFiniteNum(p[0]) && isFiniteNum(p[1])) {
+          pts.push([round3(p[0]), round3(p[1])])
+        }
+      }
+      if (pts.length < 3) {
+        errors.push({ layer: 3, severity: 'error', path: `ops[${idx}].room.points`, message: 'add_room requires at least 3 valid polygon points.' })
+        droppedCount++
+        return
+      }
+      validOps.push({
+        op: 'add_room',
+        room: {
+          id: typeof ro.id === 'string' && ro.id.trim() ? ro.id.trim() : `room_patch_${idx + 1}`,
+          name: typeof ro.name === 'string' && ro.name.trim() ? ro.name.trim() : `Room ${idx + 1}`,
+          points: pts,
+          haAreaId: typeof ro.haAreaId === 'string' ? ro.haAreaId : null,
+          levelId: typeof ro.levelId === 'string' ? ro.levelId : null,
+        },
+      })
+      return
+    }
+
+    if (kind === 'update_room' && typeof op.id === 'string' && op.id.trim() && op.room && typeof op.room === 'object') {
+      const ro = op.room as Record<string, unknown>
+      const partial: Partial<HomeRoomSpec> = {}
+      if (typeof ro.name === 'string' && ro.name.trim()) partial.name = ro.name.trim()
+      if (Array.isArray(ro.points)) {
+        const pts: [number, number][] = []
+        for (const p of ro.points) {
+          if (Array.isArray(p) && p.length >= 2 && isFiniteNum(p[0]) && isFiniteNum(p[1])) {
+            pts.push([round3(p[0]), round3(p[1])])
+          }
+        }
+        if (pts.length >= 3) partial.points = pts
+      }
+      validOps.push({ op: 'update_room', id: op.id.trim(), room: partial })
+      return
+    }
+
+    if (kind === 'add_wall' && op.wall && typeof op.wall === 'object') {
+      const wo = op.wall as Record<string, unknown>
+      if (!isFiniteNum(wo.x1) || !isFiniteNum(wo.y1) || !isFiniteNum(wo.x2) || !isFiniteNum(wo.y2)) {
+        errors.push({ layer: 1, severity: 'error', path: `ops[${idx}].wall`, message: 'add_wall requires finite x1, y1, x2, y2.' })
+        droppedCount++
+        return
+      }
+      if (hypot(wo.x2 - wo.x1, wo.y2 - wo.y1) < 0.1) {
+        errors.push({ layer: 3, severity: 'error', path: `ops[${idx}].wall`, message: 'add_wall length must be >= 0.10m.' })
+        droppedCount++
+        return
+      }
+      validOps.push({
+        op: 'add_wall',
+        wall: {
+          id: typeof wo.id === 'string' && wo.id.trim() ? wo.id.trim() : `wall_patch_${idx + 1}`,
+          x1: round3(wo.x1),
+          y1: round3(wo.y1),
+          x2: round3(wo.x2),
+          y2: round3(wo.y2),
+          thickness: isFiniteNum(wo.thickness) ? round3(Math.max(0.05, Math.min(0.6, wo.thickness))) : HOMESPEC_COORDINATE_CONTRACT.defaultWallThicknessM,
+          height: isFiniteNum(wo.height) ? round3(Math.max(0.5, Math.min(6.0, wo.height))) : wallHeight,
+          levelId: typeof wo.levelId === 'string' ? wo.levelId : null,
+        },
+      })
+      return
+    }
+
+    if (kind === 'update_wall' && typeof op.id === 'string' && op.id.trim() && op.wall && typeof op.wall === 'object') {
+      const wo = op.wall as Record<string, unknown>
+      const partial: Partial<HomeWallSpec> = {}
+      if (isFiniteNum(wo.x1)) partial.x1 = round3(wo.x1)
+      if (isFiniteNum(wo.y1)) partial.y1 = round3(wo.y1)
+      if (isFiniteNum(wo.x2)) partial.x2 = round3(wo.x2)
+      if (isFiniteNum(wo.y2)) partial.y2 = round3(wo.y2)
+      if (isFiniteNum(wo.thickness)) partial.thickness = round3(Math.max(0.05, Math.min(0.6, wo.thickness)))
+      if (isFiniteNum(wo.height)) partial.height = round3(Math.max(0.5, Math.min(6.0, wo.height)))
+      validOps.push({ op: 'update_wall', id: op.id.trim(), wall: partial })
+      return
+    }
+
+    if (kind === 'update_item' && typeof op.id === 'string' && op.id.trim() && op.item && typeof op.item === 'object') {
+      const io = op.item as Record<string, unknown>
+      const partial: Partial<HomeItemSpec> = {}
+      if (typeof io.name === 'string' && io.name.trim()) partial.name = io.name.trim()
+      if (isFiniteNum(io.x)) partial.x = round3(io.x)
+      if (isFiniteNum(io.y)) partial.y = round3(io.y)
+      if (isFiniteNum(io.elevation)) partial.elevation = round3(Math.max(0, Math.min(wallHeight, io.elevation)))
+      if (isFiniteNum(io.angleDeg)) partial.angleDeg = Math.round(io.angleDeg * 10) / 10
+      if (isFiniteNum(io.width) && io.width > 0) partial.width = round3(io.width)
+      if (isFiniteNum(io.depth) && io.depth > 0) partial.depth = round3(io.depth)
+      if (isFiniteNum(io.height) && io.height > 0) partial.height = round3(io.height)
+      if (typeof io.haEntityId === 'string' && io.haEntityId.trim()) {
+        const eid = io.haEntityId.trim()
+        if (!opts.validHaEntityIds || opts.validHaEntityIds.size === 0 || opts.validHaEntityIds.has(eid)) {
+          partial.haEntityId = eid
+        } else {
+          warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.haEntityId`, message: `Stripped hallucinated HA entity '${eid}'.` })
+        }
+      }
+      validOps.push({ op: 'update_item', id: op.id.trim(), item: partial })
+      return
+    }
+
     if (
-      kind === 'add_room' ||
-      kind === 'update_room' ||
-      kind === 'remove_room' ||
-      kind === 'add_wall' ||
-      kind === 'update_wall' ||
-      kind === 'remove_wall' ||
-      kind === 'update_item' ||
-      kind === 'remove_item'
+      (kind === 'remove_room' || kind === 'remove_wall' || kind === 'remove_item') &&
+      typeof op.id === 'string' &&
+      op.id.trim()
     ) {
-      validOps.push(op as unknown as HomePatchOp)
+      validOps.push({ op: kind, id: op.id.trim() } as HomePatchOp)
       return
     }
 

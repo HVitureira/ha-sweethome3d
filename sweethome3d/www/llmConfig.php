@@ -106,23 +106,40 @@ try {
     }
 
     // Build effective config merged with optional draft overrides for 'models' or 'test'
-    $eff = $store->getEffectiveConfig();
+    $savedEff = $store->getEffectiveConfig();
+    $eff = $savedEff;
+    $hasDraftOverride = false;
     if (!empty($body['draft']) && is_array($body['draft'])) {
         $draft = $body['draft'];
-        if (!empty($draft['provider'])) {
-            $eff['provider'] = (string)$draft['provider'];
+        $draftProvider = !empty($draft['provider']) ? (string)$draft['provider'] : $savedEff['provider'];
+        if ($draftProvider !== $savedEff['provider']) {
+            $hasDraftOverride = true;
+            $eff['provider'] = $draftProvider;
+            // Do not carry over another provider's saved API key when testing a different provider
+            $eff['apiKey'] = '';
+            $eff['apiKeySource'] = 'none';
         }
         if (array_key_exists('model', $draft)) {
-            $eff['model'] = trim((string)$draft['model']);
+            $dm = trim((string)$draft['model']);
+            if ($dm !== $savedEff['model']) {
+                $hasDraftOverride = true;
+            }
+            $eff['model'] = $dm;
         }
         if (array_key_exists('editorModel', $draft)) {
             $eff['editorModel'] = trim((string)$draft['editorModel']);
         }
         if (array_key_exists('baseUrl', $draft)) {
-            $eff['baseUrl'] = trim((string)$draft['baseUrl']);
+            $db = trim((string)$draft['baseUrl']);
+            if ($db !== $savedEff['baseUrl']) {
+                $hasDraftOverride = true;
+            }
+            $eff['baseUrl'] = $db;
         }
         if (isset($draft['apiKey']) && is_string($draft['apiKey']) && trim($draft['apiKey']) !== '') {
             $eff['apiKey'] = trim($draft['apiKey']);
+            $eff['apiKeySource'] = 'in-app';
+            $hasDraftOverride = true;
         }
     }
 
@@ -134,8 +151,8 @@ try {
 
     if ($action === 'test') {
         $probe = LlmClient::testConnection($eff);
-        // Persist cached capabilities if testing active saved config
-        if (empty($body['draft'])) {
+        // Persist cached capabilities when testing active saved config (even if UI sent matching draft fields)
+        if (!$hasDraftOverride) {
             $store->saveCapabilities($probe);
         }
         echo json_encode(['ok' => true, 'probe' => $probe], JSON_UNESCAPED_SLASHES);
@@ -145,9 +162,10 @@ try {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => ['code' => 'BAD_REQUEST', 'message' => "Unknown action: {$action}"]]);
 } catch (LlmClientException $e) {
-    $eff = $store->getEffectiveConfig();
+    $fallbackEff = isset($eff) && is_array($eff) ? $eff : $store->getEffectiveConfig();
     $err = $e->toArray();
-    $err['apiKeySource'] = $eff['apiKeySource'];
+    $err['apiKeySource'] = $fallbackEff['apiKeySource'] ?? 'none';
+    $err['provider'] = $fallbackEff['provider'] ?? 'none';
     http_response_code($e->httpStatus ?: 502);
     echo json_encode(['ok' => false, 'error' => $err], JSON_UNESCAPED_SLASHES);
 } catch (InvalidArgumentException $e) {

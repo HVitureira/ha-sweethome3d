@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { loadCatalogIndex } from '@/ai/catalogIndex'
 import { mapToAiUiError, type AiRecoveryActionId } from '@/ai/errors'
@@ -37,12 +37,22 @@ const pendingBaseSpec = ref<HomeSpec | null>(null)
 const showSnapshots = ref(false)
 const restoringSnap = ref(false)
 
-const selectedNames = computed(() => {
+const selectedNames = ref<string[]>([])
+let selectionPollId: ReturnType<typeof setInterval> | null = null
+
+function refreshSelectedNames() {
   const home = getActiveSh3dHome(window.application)
-  return (home?.getSelectedItems?.() ?? [])
+  selectedNames.value = (home?.getSelectedItems?.() ?? [])
     .map((i) => i.getName?.() || i.getCatalogId?.() || 'Item')
     .filter(Boolean)
-})
+}
+
+function stopSelectionPolling() {
+  if (selectionPollId !== null) {
+    clearInterval(selectionPollId)
+    selectionPollId = null
+  }
+}
 
 const patchedPreviewSpec = computed(() => {
   if (!pendingBaseSpec.value || !pendingPatch.value) return null
@@ -53,10 +63,15 @@ onMounted(() => {
   void aiStore.ensureTurnsLoaded()
 })
 
+onUnmounted(stopSelectionPolling)
+
 watch(
   () => aiStore.drawerOpen,
   async (open) => {
+    stopSelectionPolling()
     if (!open) return
+    refreshSelectedNames()
+    selectionPollId = setInterval(refreshSelectedNames, 600)
     await Promise.all([aiStore.ensureTurnsLoaded(), aiStore.refreshConfig()])
     const home = getActiveSh3dHome(window.application)
     const rawName = home?.getName?.()
@@ -117,6 +132,7 @@ async function submitPatchRequest() {
       await aiStore.refreshTopology()
     }
     const catalog = await loadCatalogIndex()
+    refreshSelectedNames()
     const currentSpec = extractHomeSpecFromLiveHome(home)
     pendingBaseSpec.value = currentSpec
 
@@ -150,7 +166,7 @@ async function submitPatchRequest() {
       currentSpec,
       responseSchema: HOME_PATCH_JSON_SCHEMA,
       validateOpts: { catalog, validHaEntityIds: anonymizer ? null : validHaEntityIds },
-      enableTools: (aiStore.topology?.entities.length ?? 0) > 250,
+      enableTools: !anonymizer && (aiStore.topology?.entities.length ?? 0) > 250,
       signal,
       onDelta: () => aiStore.noteTokenDelta(),
       onStage: (s, attempt) => {

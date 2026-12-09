@@ -116,4 +116,32 @@ describe('4-layer deterministic HomeSpec validator', () => {
     expect(res.sanitized.ops.length).toBe(2)
     expect(res.droppedCount).toBe(1)
   })
+
+  it('rejects malformed add_wall / add_room ops in validateHomePatch instead of passing them unvalidated', () => {
+    const baseSpec = {
+      version: 1,
+      name: 'Base',
+      wallHeight: 2.5,
+      rooms: [],
+      walls: [],
+      openings: [],
+      items: [],
+    }
+    const res = validateHomePatch(
+      {
+        summary: 'Broken geometry patch',
+        ops: [
+          { op: 'add_wall', wall: { id: 'w_bad', x1: Number.NaN, y1: 0, x2: 4, y2: 0 } },
+          { op: 'add_room', room: { id: 'r_bad', name: 'Bad', points: [[0, 0]] } },
+          { op: 'update_item', id: 'i1', item: { x: 2, haEntityId: 'sensor.hallucinated' } },
+        ],
+      },
+      baseSpec,
+      { catalog, validHaEntityIds: new Set(['sensor.real']) },
+    )
+    expect(res.valid).toBe(false)
+    expect(res.errors.length).toBe(2)
+    expect(res.sanitized.ops.length).toBe(1)
+    expect((res.sanitized.ops[0] as any).item.haEntityId).toBeUndefined()
+  })
 })

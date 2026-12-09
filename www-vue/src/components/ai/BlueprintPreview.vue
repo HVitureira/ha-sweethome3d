@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { computeBlueprintBounds, extractDiffIds } from '@/ai/blueprintSvg'
+import { computeBlueprintBounds, extractDiffIds, resolveOpeningCoords } from '@/ai/blueprintSvg'
 import type { HomePatch, HomeSpec } from '@/ai/homeSpec'
 
 const props = defineProps<{
@@ -20,6 +20,14 @@ let startPanY = 0
 
 const bounds = computed(() => computeBlueprintBounds(props.spec, 0.9))
 const diff = computed(() => extractDiffIds(props.patch))
+const resolvedOpenings = computed(() =>
+  props.spec.openings
+    .map((o) => {
+      const pos = resolveOpeningCoords(o, props.spec.walls)
+      return pos ? { ...o, rx: pos.x, ry: pos.y, rAngle: pos.angleDeg } : null
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null),
+)
 
 const activeViewBox = computed(() => {
   const b = bounds.value
@@ -152,12 +160,11 @@ function deviceColor(catalogId: string): string {
 
         <!-- Doors & Windows -->
         <g
-          v-for="o in spec.openings"
+          v-for="o in resolvedOpenings"
           :key="o.id"
-          :transform="typeof o.x === 'number' && typeof o.y === 'number' ? `translate(${o.x},${o.y}) rotate(${o.angleDeg ?? 0})` : undefined"
+          :transform="`translate(${o.rx},${o.ry}) rotate(${o.rAngle})`"
         >
           <rect
-            v-if="typeof o.x === 'number' && typeof o.y === 'number'"
             :x="-((o.width ?? 0.9) / 2)"
             y="-0.09"
             :width="o.width ?? 0.9"

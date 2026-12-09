@@ -29,6 +29,7 @@ export interface Sh3dRuntimeEnv {
   Room?: Window['Room']
   Level?: Window['Level']
   CompoundEdit?: new () => SH3DCompoundEdit
+  AbstractUndoableEdit?: new () => SH3DUndoableEdit
 }
 
 export interface CompileResult {
@@ -56,6 +57,9 @@ function getDefaultEnv(): Sh3dRuntimeEnv {
     CompoundEdit:
       window.javax?.swing?.undo?.CompoundEdit ??
       (globalThis as unknown as Window).javax?.swing?.undo?.CompoundEdit,
+    AbstractUndoableEdit:
+      window.javax?.swing?.undo?.AbstractUndoableEdit ??
+      (globalThis as unknown as Window).javax?.swing?.undo?.AbstractUndoableEdit,
   }
 }
 
@@ -85,26 +89,44 @@ function buildRuntimeCatalogLookup(app: SH3DApplication): Map<string, SH3DCatalo
   return map
 }
 
-function createUndoRecord(undoFn: () => void, redoFn: () => void, label: string): SH3DUndoableEdit {
+function createUndoRecord(
+  undoFn: () => void,
+  redoFn: () => void,
+  label: string,
+  AbstractUndoableEditCtor?: new () => SH3DUndoableEdit,
+): SH3DUndoableEdit {
+  let alive = true
   let undone = false
-  return {
-    undo() {
-      if (!undone) {
-        undoFn()
-        undone = true
-      }
-    },
-    redo() {
-      if (undone) {
-        redoFn()
-        undone = false
-      }
-    },
-    canUndo: () => !undone,
-    canRedo: () => undone,
-    isSignificant: () => true,
-    getPresentationName: () => label,
+
+  // Instantiate real javax.swing.undo.AbstractUndoableEdit when available so
+  // instanceof checks and all Swing UndoManager / CompoundEdit methods work natively.
+  const base: SH3DUndoableEdit =
+    typeof AbstractUndoableEditCtor === 'function' ? new AbstractUndoableEditCtor() : {}
+
+  base.undo = () => {
+    if (alive && !undone) {
+      undoFn()
+      undone = true
+    }
   }
+  base.redo = () => {
+    if (alive && undone) {
+      redoFn()
+      undone = false
+    }
+  }
+  base.canUndo = () => alive && !undone
+  base.canRedo = () => alive && undone
+  base.die = () => {
+    alive = false
+  }
+  base.addEdit = () => false
+  base.replaceEdit = () => false
+  base.isSignificant = () => true
+  base.getPresentationName = () => label
+  base.getUndoPresentationName = () => `Undo ${label}`
+  base.getRedoPresentationName = () => `Redo ${label}`
+  return base
 }
 
 function postAtomicUndoBatch(
@@ -127,7 +149,7 @@ function postAtomicUndoBatch(
 
   const undoSupport = homeController?.getUndoableEditSupport?.()
   if (undoSupport && undoActions.length > 0) {
-    const batchEdit = createUndoRecord(runUndoAll, runRedoAll, label)
+    const batchEdit = createUndoRecord(runUndoAll, runRedoAll, label, env.AbstractUndoableEdit)
     if (typeof env.CompoundEdit === 'function') {
       const compound = new env.CompoundEdit()
       compound.addEdit(batchEdit)
@@ -192,6 +214,12 @@ function applyItemProperties(piece: SH3DFurniture, spec: HomeItemSpec | HomeOpen
     const item = spec as HomeItemSpec
     if (item.haEntityId && piece.setProperty) {
       piece.setProperty('haEntityId', item.haEntityId)
+    }
+    if (item.illuminanceEntityId && piece.setProperty) {
+      piece.setProperty('illuminanceEntityId', item.illuminanceEntityId)
+    }
+    if (item.batteryEntityId && piece.setProperty) {
+      piece.setProperty('batteryEntityId', item.batteryEntityId)
     }
     if (item.controlsEntityId && piece.setProperty) {
       piece.setProperty('controlsEntityId', item.controlsEntityId)
@@ -333,6 +361,7 @@ export function compileHomeSpecToSh3d(
       heightCm,
     )
     wall.setHeight?.(heightCm)
+    wall.setProperty?.('aiItemId', wSpec.id)
     home.addWall?.(wall)
     createdWalls.push({ spec: wSpec, obj: wall })
     undoActions.push(() => home.deleteWall?.(wall))
@@ -345,6 +374,7 @@ export function compileHomeSpecToSh3d(
     const ptsCm = rSpec.points.map(([x, y]) => [x * SCALE, y * SCALE])
     const room = new env.Room(ptsCm)
     room.setName?.(rSpec.name)
+    room.setProperty?.('aiItemId', rSpec.id)
     home.addRoom?.(room)
     addedRooms++
     undoActions.push(() => home.deleteRoom?.(room))
@@ -458,10 +488,12 @@ export function compileHomePatchToSh3d(
     )
 
   const findLiveWall = (id: string): SH3DWall | undefined =>
-    (home.getWalls?.() ?? []).find((w) => w.getId?.() === id)
+    (home.getWalls?.() ?? []).find((w) => w.getProperty?.('aiItemId') === id || w.getId?.() === id)
 
   const findLiveRoom = (id: string): SH3DRoom | undefined =>
-    (home.getRooms?.() ?? []).find((r) => r.getId?.() === id || r.getName?.() === id)
+    (home.getRooms?.() ?? []).find(
+      (r) => r.getProperty?.('aiItemId') === id || r.getId?.() === id || r.getName?.() === id,
+    )
 
   for (const op of patch.ops) {
     switch (op.op) {
@@ -479,10 +511,57 @@ export function compileHomePatchToSh3d(
           heightCm,
         )
         wall.setHeight?.(heightCm)
+        wall.setProperty?.('aiItemId', wSpec.id)
         home.addWall?.(wall)
+        // Join with any existing walls touching this wall's endpoints
+        const allWalls = (home.getWalls?.() ?? []).map((w) => ({
+          spec: {
+            id: w.getProperty?.('aiItemId') || w.getId?.() || '',
+            x1: (w.getXStart?.() ?? 0) / SCALE,
+            y1: (w.getYStart?.() ?? 0) / SCALE,
+            x2: (w.getXEnd?.() ?? 0) / SCALE,
+            y2: (w.getYEnd?.() ?? 0) / SCALE,
+          },
+          obj: w,
+        }))
+        joinTouchingWalls(allWalls)
         addedWalls++
         undoActions.push(() => home.deleteWall?.(wall))
         redoActions.push(() => home.addWall?.(wall))
+        break
+      }
+
+      case 'update_wall': {
+        const wall = findLiveWall(op.id)
+        if (wall) {
+          const prev = {
+            x1: wall.getXStart?.(),
+            y1: wall.getYStart?.(),
+            x2: wall.getXEnd?.(),
+            y2: wall.getYEnd?.(),
+            thickness: wall.getThickness?.(),
+            height: wall.getHeight?.(),
+          }
+          const applyNew = () => {
+            if (typeof op.wall.x1 === 'number') wall.setXStart?.(op.wall.x1 * SCALE)
+            if (typeof op.wall.y1 === 'number') wall.setYStart?.(op.wall.y1 * SCALE)
+            if (typeof op.wall.x2 === 'number') wall.setXEnd?.(op.wall.x2 * SCALE)
+            if (typeof op.wall.y2 === 'number') wall.setYEnd?.(op.wall.y2 * SCALE)
+            if (typeof op.wall.thickness === 'number') wall.setThickness?.(op.wall.thickness * SCALE)
+            if (typeof op.wall.height === 'number') wall.setHeight?.(op.wall.height * SCALE)
+          }
+          applyNew()
+          updatedItems++
+          undoActions.push(() => {
+            if (prev.x1 !== undefined) wall.setXStart?.(prev.x1)
+            if (prev.y1 !== undefined) wall.setYStart?.(prev.y1)
+            if (prev.x2 !== undefined) wall.setXEnd?.(prev.x2)
+            if (prev.y2 !== undefined) wall.setYEnd?.(prev.y2)
+            if (prev.thickness !== undefined) wall.setThickness?.(prev.thickness)
+            if (typeof prev.height === 'number') wall.setHeight?.(prev.height)
+          })
+          redoActions.push(applyNew)
+        }
         break
       }
 
@@ -501,6 +580,7 @@ export function compileHomePatchToSh3d(
         const rSpec: HomeRoomSpec = op.room
         const room = new env.Room(rSpec.points.map(([x, y]) => [x * SCALE, y * SCALE]))
         room.setName?.(rSpec.name)
+        room.setProperty?.('aiItemId', rSpec.id)
         home.addRoom?.(room)
         addedRooms++
         undoActions.push(() => home.deleteRoom?.(room))
@@ -510,13 +590,24 @@ export function compileHomePatchToSh3d(
 
       case 'update_room': {
         const room = findLiveRoom(op.id)
-        if (room && op.room.name) {
+        if (room && (op.room.name || (op.room.points && op.room.points.length >= 3))) {
           const prevName = room.getName?.() ?? ''
+          const prevPts = room.getPoints?.()?.map((pt) => [...pt]) ?? null
           const nextName = op.room.name
-          room.setName?.(nextName)
+          const nextPts = op.room.points?.length && op.room.points.length >= 3
+            ? op.room.points.map(([x, y]) => [x * SCALE, y * SCALE])
+            : null
+          const applyNew = () => {
+            if (nextName) room.setName?.(nextName)
+            if (nextPts) room.setPoints?.(nextPts)
+          }
+          applyNew()
           updatedItems++
-          undoActions.push(() => room.setName?.(prevName))
-          redoActions.push(() => room.setName?.(nextName))
+          undoActions.push(() => {
+            if (nextName) room.setName?.(prevName)
+            if (nextPts && prevPts) room.setPoints?.(prevPts)
+          })
+          redoActions.push(applyNew)
         }
         break
       }
@@ -576,6 +667,10 @@ export function compileHomePatchToSh3d(
             y: piece.getY?.(),
             elev: piece.getElevation?.(),
             angle: piece.getAngle?.(),
+            width: piece.getWidth?.(),
+            depth: piece.getDepth?.(),
+            height: piece.getHeight?.(),
+            haEntityId: piece.getProperty?.('haEntityId') ?? null,
           }
           const applyNew = () => {
             if (typeof op.item.name === 'string') piece.setName?.(op.item.name)
@@ -583,6 +678,10 @@ export function compileHomePatchToSh3d(
             if (typeof op.item.y === 'number') piece.setY?.(op.item.y * SCALE)
             if (typeof op.item.elevation === 'number') piece.setElevation?.(op.item.elevation * SCALE)
             if (typeof op.item.angleDeg === 'number') piece.setAngle?.((op.item.angleDeg * Math.PI) / 180)
+            if (typeof op.item.width === 'number' && op.item.width > 0) piece.setWidth?.(op.item.width * SCALE)
+            if (typeof op.item.depth === 'number' && op.item.depth > 0) piece.setDepth?.(op.item.depth * SCALE)
+            if (typeof op.item.height === 'number' && op.item.height > 0) piece.setHeight?.(op.item.height * SCALE)
+            if (typeof op.item.haEntityId === 'string') piece.setProperty?.('haEntityId', op.item.haEntityId)
           }
           applyNew()
           updatedItems++
@@ -592,6 +691,10 @@ export function compileHomePatchToSh3d(
             if (prev.y !== undefined) piece.setY?.(prev.y)
             if (prev.elev !== undefined) piece.setElevation?.(prev.elev)
             if (prev.angle !== undefined) piece.setAngle?.(prev.angle)
+            if (prev.width !== undefined) piece.setWidth?.(prev.width)
+            if (prev.depth !== undefined) piece.setDepth?.(prev.depth)
+            if (prev.height !== undefined) piece.setHeight?.(prev.height)
+            if (typeof op.item.haEntityId === 'string') piece.setProperty?.('haEntityId', prev.haEntityId)
           })
           redoActions.push(applyNew)
         }

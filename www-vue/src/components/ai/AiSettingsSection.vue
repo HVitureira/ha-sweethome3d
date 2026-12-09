@@ -165,6 +165,9 @@ async function handleTest() {
   try {
     const res = await testLlmConnection(buildDraftPayload())
     probeResult.value = res
+    if (aiStore.config && aiStore.config.provider === draft.provider) {
+      aiStore.config = { ...aiStore.config, capabilities: res }
+    }
     void loadModelsList()
   } catch (err) {
     errorBanner.value = err instanceof AiClientError
@@ -307,7 +310,7 @@ async function copyMcpSnippet() {
         <span class="field-label">
           API Key {{ activePreset?.requiresKey ? '' : '(optional)' }}
         </span>
-        <span v-if="aiStore.config?.hasApiKey" class="key-hint">
+        <span v-if="aiStore.config?.hasApiKey && aiStore.config?.provider === draft.provider" class="key-hint">
           Saved: <code>{{ aiStore.config.maskedApiKey }}</code>
           ({{ aiStore.config.apiKeySource === 'addon-options' ? 'Add-on Config' : 'In-App' }})
         </span>
@@ -318,10 +321,10 @@ async function copyMcpSnippet() {
           type="password"
           autocomplete="new-password"
           class="field-input"
-          :placeholder="aiStore.config?.hasApiKey ? 'Leave blank to keep saved key' : 'Paste API key…'"
+          :placeholder="aiStore.config?.hasApiKey && aiStore.config?.provider === draft.provider ? 'Leave blank to keep saved key' : 'Paste API key…'"
         />
         <button
-          v-if="aiStore.config?.apiKeySource === 'in-app'"
+          v-if="aiStore.config?.apiKeySource === 'in-app' && aiStore.config?.provider === draft.provider"
           type="button"
           class="btn-inline btn-inline--danger"
           :disabled="saving"

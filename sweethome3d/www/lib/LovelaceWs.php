@@ -536,10 +536,12 @@ function ha_ws_call_ai_task(
     $conn = lovelace_ws_connect_and_auth($timeoutSec);
     try {
         $serviceData = [
-            'entity_id' => $entityId,
             'task_name' => 'hasweethome3d_authoring',
             'instructions' => $instructions,
         ];
+        if (trim($entityId) !== '') {
+            $serviceData['entity_id'] = trim($entityId);
+        }
         if ($structure !== null && count($structure) > 0) {
             $serviceData['structure'] = $structure;
         }

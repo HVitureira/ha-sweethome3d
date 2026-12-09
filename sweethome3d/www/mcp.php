@@ -141,7 +141,7 @@ try {
                     if (str_ends_with($f, '.sh3x') && !str_starts_with($f, '.')) {
                         $hid = substr($f, 0, -5);
                         $homes[] = [
-                            'uri' => "homes://{$hid}/spec",
+                            'uri' => 'homes://' . rawurlencode($hid) . '/spec',
                             'name' => "HomeSpec: {$hid}",
                             'mimeType' => 'application/json',
                             'description' => "Canonical HomeSpec JSON for saved home '{$hid}'",
@@ -208,7 +208,7 @@ try {
                 ]]]);
             }
             if (preg_match('#^homes://([^/]+)/spec$#', $uri, $m)) {
-                $spec = $compiler->readHomeSpec(urldecode($m[1]));
+                $spec = $compiler->readHomeSpec(rawurldecode($m[1]));
                 mcp_reply($id, ['contents' => [[
                     'uri' => $uri,
                     'mimeType' => 'application/json',
@@ -290,6 +290,13 @@ try {
             if ($toolName === 'create_home_from_spec') {
                 $homeId = (string)($args['homeId'] ?? '');
                 $spec = is_array($args['spec'] ?? null) ? $args['spec'] : [];
+                $val = $compiler->validateSpec($spec);
+                if (!$val['valid']) {
+                    mcp_reply($id, [
+                        'content' => [['type' => 'text', 'text' => json_encode(['ok' => false, 'errors' => $val['errors']], JSON_UNESCAPED_SLASHES)]],
+                        'isError' => true,
+                    ]);
+                }
                 $snap = home_snapshot_create($homeId, 'mcp-create');
                 $result = $compiler->writeHomeSpec($homeId, $spec);
                 $result['snapshot'] = $snap['snapshot'] ?? null;
@@ -304,6 +311,13 @@ try {
                 $ops = is_array($args['ops'] ?? null) ? $args['ops'] : [];
                 $current = $compiler->readHomeSpec($homeId);
                 $updated = $compiler->applyPatch($current, $ops);
+                $val = $compiler->validateSpec($updated);
+                if (!$val['valid']) {
+                    mcp_reply($id, [
+                        'content' => [['type' => 'text', 'text' => json_encode(['ok' => false, 'errors' => $val['errors']], JSON_UNESCAPED_SLASHES)]],
+                        'isError' => true,
+                    ]);
+                }
                 $snap = home_snapshot_create($homeId, 'mcp-patch');
                 $result = $compiler->writeHomeSpec($homeId, $updated);
                 $result['snapshot'] = $snap['snapshot'] ?? null;
@@ -326,10 +340,24 @@ try {
 
             if ($toolName === 'bind_ha_entity') {
                 $homeId = (string)($args['homeId'] ?? '');
+                $itemId = (string)($args['itemId'] ?? '');
                 $current = $compiler->readHomeSpec($homeId);
+                $found = false;
+                foreach (($current['items'] ?? []) as $it) {
+                    if (($it['id'] ?? '') === $itemId) {
+                        $found = true;
+                        break;
+                    }
+                }
+                if (!$found) {
+                    mcp_reply($id, [
+                        'content' => [['type' => 'text', 'text' => json_encode(['ok' => false, 'error' => "Item '{$itemId}' not found in home '{$homeId}'"], JSON_UNESCAPED_SLASHES)]],
+                        'isError' => true,
+                    ]);
+                }
                 $updated = $compiler->applyPatch($current, [[
                     'op' => 'bind_ha_entity',
-                    'itemId' => (string)($args['itemId'] ?? ''),
+                    'itemId' => $itemId,
                     'haEntityId' => (string)($args['haEntityId'] ?? ''),
                     'controlsEntityId' => $args['controlsEntityId'] ?? null,
                     'switchType' => $args['switchType'] ?? null,

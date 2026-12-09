@@ -306,12 +306,22 @@ class LlmConfigStore
 
         $inApp = $this->readInAppConfig();
         $inAppSecrets = $this->readInAppSecrets();
-        $inAppApiKey = trim((string)($inAppSecrets['apiKey'] ?? ''));
 
-        if ($inApp !== null || $inAppApiKey !== '') {
+        if ($inApp !== null || !empty($inAppSecrets)) {
             $provider = isset($inApp['provider']) && in_array((string)$inApp['provider'], self::VALID_PROVIDERS, true)
                 ? (string)$inApp['provider']
                 : ($hasAddon ? $addonProvider : 'none');
+
+            // Resolve provider-scoped in-app key so switching providers never leaks Key A to Provider B
+            $inAppApiKey = '';
+            if (is_array($inAppSecrets['keys'] ?? null) && !empty($inAppSecrets['keys'][$provider])) {
+                $inAppApiKey = trim((string)$inAppSecrets['keys'][$provider]);
+            } elseif (!empty($inAppSecrets['apiKey'])) {
+                $keyOwner = (string)($inAppSecrets['apiKeyProvider'] ?? $provider);
+                if ($keyOwner === $provider) {
+                    $inAppApiKey = trim((string)$inAppSecrets['apiKey']);
+                }
+            }
 
             $model = array_key_exists('model', $inApp ?? [])
                 ? trim((string)($inApp['model'] ?? ''))
@@ -414,7 +424,11 @@ class LlmConfigStore
             $newKey = trim($input['apiKey']);
             if ($newKey !== '') {
                 $secrets = $this->readInAppSecrets();
+                $keys = is_array($secrets['keys'] ?? null) ? $secrets['keys'] : [];
+                $keys[$provider] = $newKey;
+                $secrets['keys'] = $keys;
                 $secrets['apiKey'] = $newKey;
+                $secrets['apiKeyProvider'] = $provider;
                 $secFile = $this->llmDir . DIRECTORY_SEPARATOR . 'secrets.enc';
                 $secTmp = $secFile . '.tmp.' . bin2hex(random_bytes(4));
                 file_put_contents($secTmp, $this->encryptJson($secrets));
@@ -526,7 +540,8 @@ class LlmConfigStore
             'source' => $eff['source'],
             'hasAddonBaseline' => $eff['hasAddonBaseline'],
             'configured' => $eff['provider'] !== 'none'
-                && (!$preset || !$preset['requiresKey'] || $eff['apiKey'] !== ''),
+                && (!$preset || !$preset['requiresKey'] || $eff['apiKey'] !== '')
+                && ($eff['provider'] !== 'openai_compatible' || $eff['baseUrl'] !== ''),
             'capabilities' => $this->readCapabilities(),
             'presets' => array_values($presets),
             'mcp' => $mcp,

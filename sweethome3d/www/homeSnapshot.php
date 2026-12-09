@@ -11,8 +11,6 @@
  *   POST ?action=restore&home=<id>&snapshot=<filename.sh3x>
  */
 
-header('Content-Type: application/json');
-
 require_once __DIR__ . '/lib/PathGuard.php';
 
 const HOME_SNAPSHOT_MAX_KEEP = 10;
@@ -107,15 +105,19 @@ function home_snapshot_restore(string $homeId, string $snapshotName): array
     }
 
     $snapSpec = preg_replace('/\.sh3x$/', '.homespec.json', $snapFile);
+    $specTarget = path_guard_resolve_home_file($homeId, '.homespec.json', true);
     if (is_string($snapSpec) && is_file($snapSpec)) {
-        $specTarget = path_guard_resolve_home_file($homeId, '.homespec.json', true);
         @copy($snapSpec, $specTarget);
+    } elseif (is_file($specTarget)) {
+        // Remove stale sidecar so subsequent readHomeSpec() parses the restored .sh3x
+        @unlink($specTarget);
     }
 
     return ['ok' => true, 'restored' => $snapshotName, 'home' => $homeId];
 }
 
 if (basename((string)($_SERVER['SCRIPT_FILENAME'] ?? '')) === 'homeSnapshot.php') {
+    header('Content-Type: application/json');
     $action = (string)($_GET['action'] ?? ($_SERVER['REQUEST_METHOD'] === 'GET' ? 'list' : 'create'));
     $homeId = (string)($_GET['home'] ?? '');
 

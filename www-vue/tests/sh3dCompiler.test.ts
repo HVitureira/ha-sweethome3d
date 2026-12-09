@@ -1,3 +1,6 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import * as vm from 'node:vm'
 import { describe, it, expect, vi } from 'vitest'
 import { compileHomePatchToSh3d, compileHomeSpecToSh3d, type Sh3dRuntimeEnv } from '../src/ai/sh3dCompiler'
 import type { HomeSpec } from '../src/ai/homeSpec'
@@ -13,6 +16,7 @@ function createMockSh3dEnv() {
     public height?: number
     public wallAtStart: any = null
     public wallAtEnd: any = null
+    public props: Record<string, string | null> = {}
     constructor(
       public xStart: number,
       public yStart: number,
@@ -23,16 +27,34 @@ function createMockSh3dEnv() {
     ) {
       this.height = height
     }
+    getXStart() { return this.xStart }
+    getYStart() { return this.yStart }
+    getXEnd() { return this.xEnd }
+    getYEnd() { return this.yEnd }
+    getThickness() { return this.thickness }
+    getHeight() { return this.height ?? null }
+    setXStart(v: number) { this.xStart = v }
+    setYStart(v: number) { this.yStart = v }
+    setXEnd(v: number) { this.xEnd = v }
+    setYEnd(v: number) { this.yEnd = v }
+    setThickness(v: number) { this.thickness = v }
     setHeight(h: number) { this.height = h }
     setWallAtStart(w: any) { this.wallAtStart = w }
     setWallAtEnd(w: any) { this.wallAtEnd = w }
+    getProperty(k: string) { return this.props[k] ?? null }
+    setProperty(k: string, v: string | null) { this.props[k] = v }
   }
 
   class MockRoom {
     public name = ''
+    public props: Record<string, string | null> = {}
     constructor(public points: number[][]) {}
     setName(n: string) { this.name = n }
     getName() { return this.name }
+    getPoints() { return this.points }
+    setPoints(pts: number[][]) { this.points = pts }
+    getProperty(k: string) { return this.props[k] ?? null }
+    setProperty(k: string, v: string | null) { this.props[k] = v }
   }
 
   class MockCompoundEdit implements SH3DCompoundEdit {
@@ -229,5 +251,91 @@ describe('sh3dCompiler live SweetHome3D compilation & atomic CompoundEdit undo',
     )
     expect(res.ok).toBe(false)
     expect(res.errorCode).toBe('SH3D_NOT_READY')
+  })
+
+  it('integrates with real SweetHome3D swingundo.min.js UndoManager without throwing on presentation names, undo, redo, or discard', () => {
+    const swingUndoCode = fs.readFileSync(
+      path.resolve(__dirname, '../../sweethome3d/www/lib/swingundo.min.js'),
+      'utf-8',
+    )
+    const sandbox: Record<string, any> = {}
+    vm.runInNewContext(swingUndoCode, sandbox)
+    const swingUndo = sandbox.javax.swing.undo
+    const undoSupport = new swingUndo.UndoableEditSupport()
+    const undoManager = new swingUndo.UndoManager()
+    undoSupport.addUndoableEditListener(undoManager)
+
+    const mock = createMockSh3dEnv()
+    const realUndoEnv: Sh3dRuntimeEnv = {
+      ...mock.env,
+      CompoundEdit: swingUndo.CompoundEdit,
+      AbstractUndoableEdit: swingUndo.AbstractUndoableEdit,
+      application: {
+        ...mock.env.application!,
+        getHomeController: () => ({
+          getFurnitureController: () => ({ createHomePieceOfFurniture: mock.createHomePieceOfFurniture }),
+          getUndoableEditSupport: () => undoSupport,
+        }),
+      },
+    }
+
+    const spec: HomeSpec = {
+      version: 1,
+      name: 'Real SwingUndo Home',
+      walls: [{ id: 'w1', x1: 0, y1: 0, x2: 4, y2: 0 }],
+      rooms: [{ id: 'r1', name: 'Office', points: [[0, 0], [4, 0], [4, 3], [0, 3]] }],
+      openings: [],
+      items: [
+        {
+          id: 's1',
+          catalogId: 'ha_sensor_temperature',
+          x: 1,
+          y: 1,
+          haEntityId: 'binary_sensor.hall_motion',
+          illuminanceEntityId: 'sensor.hall_lux',
+          batteryEntityId: 'sensor.hall_bat',
+        },
+      ],
+    }
+
+    const res = compileHomeSpecToSh3d(spec, { env: realUndoEnv })
+    expect(res.ok).toBe(true)
+    expect(mock.furniture[0].getProperty?.('illuminanceEntityId')).toBe('sensor.hall_lux')
+    expect(mock.furniture[0].getProperty?.('batteryEntityId')).toBe('sensor.hall_bat')
+
+    // Real SH3D HomeController calls these immediately after postEdit & on Undo/Redo/Close!
+    expect(undoManager.canUndo()).toBe(true)
+    expect(undoManager.getUndoPresentationName()).toContain('AI Generate: Real SwingUndo Home')
+    undoManager.undo()
+    expect(mock.walls.length).toBe(0)
+    expect(mock.rooms.length).toBe(0)
+    expect(undoManager.canRedo()).toBe(true)
+    expect(undoManager.getRedoPresentationName()).toContain('AI Generate: Real SwingUndo Home')
+    undoManager.redo()
+    expect(mock.walls.length).toBe(1)
+    expect(mock.rooms.length).toBe(1)
+
+    // Patch update_wall & update_room by aiItemId and verify undo + discardAllEdits (die())
+    const patchRes = compileHomePatchToSh3d(
+      {
+        summary: 'Extend wall and resize room',
+        ops: [
+          { op: 'update_wall', id: 'w1', wall: { x2: 6 } },
+          { op: 'update_room', id: 'r1', room: { name: 'Studio', points: [[0, 0], [6, 0], [6, 3], [0, 3]] } },
+        ],
+      },
+      spec,
+      realUndoEnv,
+    )
+    expect(patchRes.ok).toBe(true)
+    expect(mock.walls[0].xEnd).toBe(600)
+    expect(mock.rooms[0].name).toBe('Studio')
+    expect(mock.rooms[0].points[1][0]).toBe(600)
+
+    undoManager.undo()
+    expect(mock.walls[0].xEnd).toBe(400)
+    expect(mock.rooms[0].name).toBe('Office')
+
+    expect(() => undoManager.discardAllEdits()).not.toThrow()
   })
 })

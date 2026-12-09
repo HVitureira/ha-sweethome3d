@@ -242,11 +242,23 @@ export function createCatalogIndex(entries: CatalogEntry[]): CatalogIndex {
     if (aliasTarget && byId.has(aliasTarget)) return aliasTarget
     if (byNormName.has(norm)) return byNormName.get(norm)!
 
-    // Substring fallback on entry names or stripped IDs (prefer exact word hits)
-    for (const entry of entries) {
-      const entryNorm = normalizeKey(entry.name)
-      if (entryNorm === norm || entryNorm.includes(norm) || norm.includes(entryNorm)) {
-        return entry.catalogId
+    // Whole-token fallback on entry names (guarded by min length >= 4 so short/hallucinated IDs never false-match)
+    if (norm.length >= 4) {
+      const normTokens = norm.split('_').filter(Boolean)
+      for (const entry of entries) {
+        const entryNorm = normalizeKey(entry.name)
+        if (entryNorm === norm) {
+          return entry.catalogId
+        }
+        const entryTokens = entryNorm.split('_').filter(Boolean)
+        if (
+          entryTokens.length > 0 &&
+          normTokens.length > 0 &&
+          entryTokens.every((t) => normTokens.includes(t)) &&
+          entryNorm.length >= 4
+        ) {
+          return entry.catalogId
+        }
       }
     }
 

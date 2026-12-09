@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 interface DevLlmStored {
   provider: string
   apiKey?: string
+  keys?: Record<string, string>
   model?: string
   editorModel?: string
   baseUrl?: string
@@ -57,9 +58,12 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
     if (fs.existsSync(devCfgPath)) {
       try {
         const saved = JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
+        const prov = saved.provider || 'none'
+        const savedKey = saved.keys?.[prov] || (saved.keys ? '' : (saved.apiKey || ''))
         return {
-          provider: saved.provider || 'none',
-          apiKey: saved.apiKey || (saved.provider === envBase.provider ? envBase.apiKey : ''),
+          provider: prov,
+          apiKey: savedKey || (prov === envBase.provider ? envBase.apiKey : ''),
+          keys: saved.keys,
           model: saved.model ?? '',
           editorModel: saved.editorModel ?? '',
           baseUrl: saved.baseUrl ?? '',
@@ -93,7 +97,10 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
       anonymizeLabels: Boolean(eff.anonymizeLabels),
       source: eff.source,
       hasAddonBaseline: eff.hasAddonBaseline,
-      configured: eff.provider !== 'none' && (!preset?.requiresKey || Boolean(eff.apiKey)),
+      configured:
+        eff.provider !== 'none' &&
+        (!preset?.requiresKey || Boolean(eff.apiKey)) &&
+        (eff.provider !== 'openai_compatible' || Boolean(eff.baseUrl)),
       capabilities: eff.capabilities ?? {},
       presets: PRESETS,
       mcp: {
@@ -165,6 +172,13 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           return
         }
         fs.copyFileSync(snapPath, path.join(dataDir, `${homeId}.sh3x`))
+        const snapSpec = snapPath.replace(/\.sh3x$/, '.homespec.json')
+        const targetSpec = path.join(dataDir, `${homeId}.homespec.json`)
+        if (fs.existsSync(snapSpec)) {
+          fs.copyFileSync(snapSpec, targetSpec)
+        } else if (fs.existsSync(targetSpec)) {
+          fs.unlinkSync(targetSpec)
+        }
         res.end(JSON.stringify({ ok: true, restored: snapName }))
         return
       }
@@ -269,6 +283,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         if (fs.existsSync(devCfgPath)) {
           const cur = JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
           delete cur.apiKey
+          if (cur.keys && cur.provider) delete cur.keys[cur.provider]
           fs.writeFileSync(devCfgPath, JSON.stringify(cur, null, 2))
         }
         res.end(JSON.stringify({ ok: true, config: toPublicConfig(loadEffective()) }))
@@ -284,9 +299,17 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         }
         if (action === 'save') {
           const prev = loadEffective()
+          const nextProv = String(body.provider || 'none')
+          const keys: Record<string, string> = { ...(prev.keys ?? {}) }
+          if (!prev.keys && prev.apiKey && prev.provider !== 'none') {
+            keys[prev.provider] = prev.apiKey
+          }
+          if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+            keys[nextProv] = body.apiKey.trim()
+          }
           const nextCfg: DevLlmStored = {
-            provider: body.provider || 'none',
-            apiKey: typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : prev.apiKey,
+            provider: nextProv,
+            keys,
             model: typeof body.model === 'string' ? body.model.trim() : prev.model,
             editorModel: typeof body.editorModel === 'string' ? body.editorModel.trim() : prev.editorModel,
             baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : prev.baseUrl,
@@ -301,14 +324,32 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           return
         }
 
-        const eff = { ...loadEffective(), ...(body.draft || {}) }
+        const savedEff = loadEffective()
+        const draft = (body.draft || {}) as Record<string, any>
+        const effProvider = draft.provider || savedEff.provider
+        const eff = {
+          ...savedEff,
+          provider: effProvider,
+          model: draft.model !== undefined ? String(draft.model).trim() : savedEff.model,
+          editorModel: draft.editorModel !== undefined ? String(draft.editorModel).trim() : savedEff.editorModel,
+          baseUrl: draft.baseUrl !== undefined ? String(draft.baseUrl).trim() : savedEff.baseUrl,
+          apiKey:
+            typeof draft.apiKey === 'string' && draft.apiKey.trim()
+              ? draft.apiKey.trim()
+              : effProvider === savedEff.provider
+                ? savedEff.apiKey
+                : savedEff.keys?.[effProvider] || '',
+        }
         const preset = PRESETS.find((p) => p.id === eff.provider)
         if (!preset) {
           res.statusCode = 400
           res.end(JSON.stringify({ ok: false, error: { code: 'NOT_CONFIGURED', message: 'No provider selected' } }))
           return
         }
-        const baseUrl = (eff.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
+        let baseUrl = (eff.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
+        if (eff.provider === 'ollama' && baseUrl && !baseUrl.endsWith('/v1')) {
+          baseUrl += '/v1'
+        }
         const headers: Record<string, string> = { 'Content-Type': 'application/json' }
         if (preset.adapter === 'anthropic') {
           headers['x-api-key'] = eff.apiKey || ''
@@ -319,17 +360,31 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
 
         const start = Date.now()
         try {
-          const resp = await fetch(`${baseUrl}/models`, { headers })
-          if (!resp.ok) {
-            res.statusCode = resp.status
-            res.end(JSON.stringify({ ok: false, error: { code: resp.status === 401 || resp.status === 403 ? 'AUTH_INVALID' : 'NETWORK_UNREACHABLE', httpStatus: resp.status, message: `HTTP ${resp.status}` } }))
-            return
+          let models: Array<{ id: string; name: string; vision: boolean; free: boolean }> = []
+          if (eff.provider === 'ollama') {
+            try {
+              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`)
+              if (tagsResp.ok) {
+                const tagsJson = (await tagsResp.json()) as Record<string, any>
+                models = ((tagsJson.models || []) as Array<Record<string, any>>)
+                  .map((m) => ({ id: String(m.name || ''), name: String(m.name || ''), vision: true, free: true }))
+                  .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+              }
+            } catch { /* fall through to /models */ }
           }
-          const json = (await resp.json()) as Record<string, any>
-          const rawList = (json.data || json.models || []) as Array<Record<string, any>>
-          const models = rawList
-            .map((m) => ({ id: String(m.id || m.name || ''), name: String(m.name || m.id || ''), vision: true, free: String(m.id || '').includes(':free') }))
-            .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+          if (models.length === 0) {
+            const resp = await fetch(`${baseUrl}/models`, { headers })
+            if (!resp.ok) {
+              res.statusCode = resp.status
+              res.end(JSON.stringify({ ok: false, error: { code: resp.status === 401 || resp.status === 403 ? 'AUTH_INVALID' : 'NETWORK_UNREACHABLE', httpStatus: resp.status, message: `HTTP ${resp.status}` } }))
+              return
+            }
+            const json = (await resp.json()) as Record<string, any>
+            const rawList = (json.data || json.models || []) as Array<Record<string, any>>
+            models = rawList
+              .map((m) => ({ id: String(m.id || m.name || ''), name: String(m.name || m.id || ''), vision: true, free: String(m.id || '').includes(':free') }))
+              .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+          }
 
           if (action === 'models') {
             res.end(JSON.stringify({ ok: true, models }))
@@ -372,30 +427,82 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         return
       }
 
-      const baseUrl = (eff.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
+      let baseUrl = (eff.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
+      if (eff.provider === 'ollama' && baseUrl && !baseUrl.endsWith('/v1')) {
+        baseUrl += '/v1'
+      }
       const model = (body.role === 'editor' && eff.editorModel ? eff.editorModel : eff.model) || preset.defaultModel
       try {
-        const upstream = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(eff.apiKey ? { Authorization: `Bearer ${eff.apiKey}` } : {}),
-          },
-          body: JSON.stringify({ model, messages: body.messages || [], stream: false }),
-        })
-        if (!upstream.ok) {
-          const text = await upstream.text()
-          emit('error', {
-            code: upstream.status === 401 || upstream.status === 403 ? 'AUTH_INVALID' : upstream.status === 429 ? 'RATE_LIMITED' : 'NETWORK_UNREACHABLE',
-            httpStatus: upstream.status,
-            detail: text.slice(0, 300),
+        let content = ''
+        if (preset.adapter === 'anthropic') {
+          const msgs = (body.messages || []) as Array<{ role: string; content: any }>
+          const system = msgs.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n\n')
+          const anthMessages = msgs
+            .filter((m) => m.role !== 'system')
+            .map((m) => ({
+              role: m.role === 'assistant' ? 'assistant' : 'user',
+              content: Array.isArray(m.content)
+                ? m.content.map((p: any) => {
+                    if (p.type === 'image_url') {
+                      const match = String(p.image_url?.url || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s)
+                      if (match) {
+                        return { type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } }
+                      }
+                    }
+                    return { type: 'text', text: String(p.text ?? '') }
+                  })
+                : String(m.content ?? ''),
+            }))
+          const upstream = await fetch(`${baseUrl}/messages`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': eff.apiKey || '',
+              'anthropic-version': '2023-06-01',
+            },
+            body: JSON.stringify({ model, max_tokens: 4096, ...(system ? { system } : {}), messages: anthMessages }),
           })
-          res.end()
-          return
+          if (!upstream.ok) {
+            const text = await upstream.text()
+            emit('error', {
+              code: upstream.status === 401 || upstream.status === 403 ? 'AUTH_INVALID' : upstream.status === 429 ? 'RATE_LIMITED' : 'NETWORK_UNREACHABLE',
+              httpStatus: upstream.status,
+              detail: text.slice(0, 300),
+            })
+            res.end()
+            return
+          }
+          const json = (await upstream.json()) as Record<string, any>
+          content = ((json.content || []) as Array<Record<string, any>>)
+            .map((b) => (b.type === 'text' ? String(b.text ?? '') : b.type === 'tool_use' ? JSON.stringify(b.input) : ''))
+            .join('')
+        } else {
+          const upstream = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(eff.apiKey ? { Authorization: `Bearer ${eff.apiKey}` } : {}),
+            },
+            body: JSON.stringify({ model, messages: body.messages || [], stream: false }),
+          })
+          if (!upstream.ok) {
+            const text = await upstream.text()
+            emit('error', {
+              code: upstream.status === 401 || upstream.status === 403 ? 'AUTH_INVALID' : upstream.status === 429 ? 'RATE_LIMITED' : 'NETWORK_UNREACHABLE',
+              httpStatus: upstream.status,
+              detail: text.slice(0, 300),
+            })
+            res.end()
+            return
+          }
+          const json = (await upstream.json()) as Record<string, any>
+          content = String(json.choices?.[0]?.message?.content ?? '')
         }
-        const json = (await upstream.json()) as Record<string, any>
-        const content = String(json.choices?.[0]?.message?.content ?? '')
         emit('delta', { text: content })
+        try {
+          const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1').trim())
+          if (parsed && typeof parsed === 'object') emit('json', { data: parsed })
+        } catch { /* non-JSON text */ }
         emit('done', { model, provider: eff.provider })
       } catch (err: unknown) {
         emit('error', { code: 'NETWORK_UNREACHABLE', detail: err instanceof Error ? err.message : String(err) })

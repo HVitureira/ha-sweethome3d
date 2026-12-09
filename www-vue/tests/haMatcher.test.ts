@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { renderBlueprintSvgString } from '../src/ai/blueprintSvg'
 import {
   generateQuickAutoLayoutFromHa,
   groupTopologyDevices,
@@ -125,6 +126,8 @@ describe('haMatcher deterministic topology matching & quick auto-layout', () => 
 
     const motionLight = grouped.find((g) => g.catalogId === 'ha_sensor_motion_light')
     expect(motionLight?.primaryEntityId).toBe('binary_sensor.living_motion')
+    expect(motionLight?.illuminanceEntityId).toBe('sensor.living_illuminance')
+    expect(motionLight?.batteryEntityId).toBe('sensor.living_motion_battery')
     expect(motionLight?.siblingEntityIds).toContain('sensor.living_illuminance')
     expect(motionLight?.defaultElevationM).toBe(2.2)
   })
@@ -147,8 +150,19 @@ describe('haMatcher deterministic topology matching & quick auto-layout', () => 
     expect(spec.rooms.length).toBe(3)
     expect(spec.walls.length).toBeGreaterThanOrEqual(8)
     expect(spec.openings.some((o) => o.catalogId === 'eTeks#frontDoor')).toBe(true)
+    // Every generated opening must have projected (x, y, angleDeg) so BlueprintPreview renders doors/windows!
+    for (const o of spec.openings) {
+      expect(typeof o.x).toBe('number')
+      expect(typeof o.y).toBe('number')
+      expect(typeof o.angleDeg).toBe('number')
+    }
+    const svg = renderBlueprintSvgString(spec)
+    expect(svg).toContain('#f59e0b') // doors rendered in SVG
     expect(spec.items.length).toBe(4)
-    expect(spec.items.some((i) => i.catalogId === 'ha_sensor_motion_light' && i.haEntityId === 'binary_sensor.living_motion')).toBe(true)
+    const combo = spec.items.find((i) => i.catalogId === 'ha_sensor_motion_light')
+    expect(combo?.haEntityId).toBe('binary_sensor.living_motion')
+    expect(combo?.illuminanceEntityId).toBe('sensor.living_illuminance')
+    expect(combo?.batteryEntityId).toBe('sensor.living_motion_battery')
     expect(spec.items.some((i) => i.catalogId === 'ha_climate_ac' && i.haEntityId === 'climate.living_ac')).toBe(true)
   })
 })

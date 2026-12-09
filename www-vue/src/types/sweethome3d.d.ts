@@ -62,6 +62,8 @@ interface SH3DWall {
   setLevel?(level: SH3DLevel | null): void
   setWallAtStart?(wall: SH3DWall | null): void
   setWallAtEnd?(wall: SH3DWall | null): void
+  getProperty?(key: string): string | null
+  setProperty?(key: string, value: string | null): void
 }
 
 interface SH3DRoom {
@@ -72,6 +74,8 @@ interface SH3DRoom {
   setPoints?(points: number[][]): void
   getLevel?(): SH3DLevel | null
   setLevel?(level: SH3DLevel | null): void
+  getProperty?(key: string): string | null
+  setProperty?(key: string, value: string | null): void
 }
 
 interface SH3DFurniture {
@@ -113,8 +117,13 @@ interface SH3DUndoableEdit {
   redo?(): void
   canUndo?(): boolean
   canRedo?(): boolean
+  die?(): void
+  addEdit?(edit: SH3DUndoableEdit): boolean
+  replaceEdit?(edit: SH3DUndoableEdit): boolean
   isSignificant?(): boolean
   getPresentationName?(): string
+  getUndoPresentationName?(): string
+  getRedoPresentationName?(): string
 }
 
 interface SH3DCompoundEdit extends SH3DUndoableEdit {
@@ -133,7 +142,7 @@ interface SH3DFurnitureController {
 interface SH3DHomeController {
   getFurnitureController?(): SH3DFurnitureController | null
   getUndoableEditSupport?(): SH3DUndoableEditSupport | null
-  save?(): void
+  save?(onSaved?: () => void): void
 }
 
 interface SH3DHome {

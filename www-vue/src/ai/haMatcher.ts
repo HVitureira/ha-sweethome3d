@@ -73,6 +73,8 @@ export interface MappedSmartDevice {
   deviceId: string | null
   defaultElevationM: number
   confidence: number
+  illuminanceEntityId?: string | null
+  batteryEntityId?: string | null
   controlsEntityId?: string | null
   switchType?: 'regular' | 'pressure' | null
 }
@@ -218,10 +220,13 @@ export function groupTopologyDevices(topology: HaTopology): MappedSmartDevice[] 
     const hasLight = classified.find((c) => c.catalogId === 'ha_sensor_light')
     const hasTemp = classified.find((c) => c.catalogId === 'ha_sensor_temperature')
     const hasHumidity = classified.find((c) => c.catalogId === 'ha_sensor_humidity')
+    const batterySibling = group.find(
+      (e) => (e.device_class || '').toLowerCase() === 'battery' && !e.entity_id.toLowerCase().includes('voltage'),
+    )
 
     const consumedIds = new Set<string>()
 
-    // Combine Motion + Illuminance (+ Battery sibling ignored) -> ha_sensor_motion_light
+    // Combine Motion + Illuminance (+ Battery sibling) -> ha_sensor_motion_light
     if (hasMotion && hasLight) {
       consumedIds.add(hasMotion.entity.entity_id)
       consumedIds.add(hasLight.entity.entity_id)
@@ -230,6 +235,8 @@ export function groupTopologyDevices(topology: HaTopology): MappedSmartDevice[] 
         name: devMeta?.name || hasMotion.entity.name,
         primaryEntityId: hasMotion.entity.entity_id,
         siblingEntityIds: group.map((e) => e.entity_id),
+        illuminanceEntityId: hasLight.entity.entity_id,
+        batteryEntityId: batterySibling?.entity_id ?? null,
         areaId: hasMotion.entity.area_id ?? devMeta?.area_id ?? null,
         areaName: hasMotion.entity.area_name ?? null,
         deviceId,
@@ -263,6 +270,7 @@ export function groupTopologyDevices(topology: HaTopology): MappedSmartDevice[] 
         name: c.entity.name,
         primaryEntityId: c.entity.entity_id,
         siblingEntityIds: [c.entity.entity_id],
+        batteryEntityId: c.catalogId === 'ha_sensor_motion' ? (batterySibling?.entity_id ?? null) : null,
         areaId: c.entity.area_id ?? devMeta?.area_id ?? null,
         areaName: c.entity.area_name ?? null,
         deviceId,
@@ -436,6 +444,8 @@ export function autoPlaceHaDevicesIntoSpec(spec: HomeSpec, topology: HaTopology)
       angleDeg: 0,
       roomId: targetRoom.id,
       haEntityId: dev.primaryEntityId,
+      illuminanceEntityId: dev.illuminanceEntityId ?? null,
+      batteryEntityId: dev.batteryEntityId ?? null,
       switchType: dev.switchType ?? null,
       confidence: dev.confidence,
     })
@@ -525,20 +535,37 @@ export function generateQuickAutoLayoutFromHa(topology: HaTopology, homeName = '
 
     // Place a front door on the very first room's outer north wall, windows on outer walls,
     // and interior doors on shared left/top walls between adjacent rooms.
+    const pushOpeningOnWall = (id: string, catalogId: string, name: string, wallId: string, offset = 0.5) => {
+      const host = walls.find((w) => w.id === wallId)
+      if (!host) return
+      const dx = host.x2 - host.x1
+      const dy = host.y2 - host.y1
+      openings.push({
+        id,
+        catalogId,
+        name,
+        wallId,
+        offset,
+        x: Math.round((host.x1 + dx * offset) * 1000) / 1000,
+        y: Math.round((host.y1 + dy * offset) * 1000) / 1000,
+        angleDeg: Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 10) / 10,
+      })
+    }
+
     if (i === 0 && topId) {
-      openings.push({ id: `opening_front`, catalogId: 'eTeks#frontDoor', name: 'Front Door', wallId: topId, offset: 0.5 })
+      pushOpeningOnWall('opening_front', 'eTeks#frontDoor', 'Front Door', topId, 0.5)
     } else if (row === 0 && topId) {
-      openings.push({ id: `opening_win_${i}`, catalogId: 'eTeks#window85x163', name: 'Window', wallId: topId, offset: 0.5 })
+      pushOpeningOnWall(`opening_win_${i}`, 'eTeks#window85x163', 'Window', topId, 0.5)
     }
 
     if (col > 0 && leftId) {
-      openings.push({ id: `opening_door_h_${i}`, catalogId: 'eTeks#door', name: 'Door', wallId: leftId, offset: 0.5 })
+      pushOpeningOnWall(`opening_door_h_${i}`, 'eTeks#door', 'Door', leftId, 0.5)
     }
     if (row > 0 && topId) {
-      openings.push({ id: `opening_door_v_${i}`, catalogId: 'eTeks#door', name: 'Door', wallId: topId, offset: 0.5 })
+      pushOpeningOnWall(`opening_door_v_${i}`, 'eTeks#door', 'Door', topId, 0.5)
     }
     if (col === cols - 1 && rightId && i === areas.length - 1) {
-      openings.push({ id: `opening_win_r_${i}`, catalogId: 'eTeks#window85x163', name: 'Window', wallId: rightId, offset: 0.5 })
+      pushOpeningOnWall(`opening_win_r_${i}`, 'eTeks#window85x163', 'Window', rightId, 0.5)
     }
     void bottomId
   })

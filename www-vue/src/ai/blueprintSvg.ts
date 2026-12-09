@@ -131,6 +131,29 @@ function getDeviceColor(catalogId: string): string {
   return '#94a3b8'
 }
 
+export function resolveOpeningCoords(
+  o: HomeSpec['openings'][number],
+  walls: HomeSpec['walls'],
+): { x: number; y: number; angleDeg: number } | null {
+  if (typeof o.x === 'number' && typeof o.y === 'number') {
+    return { x: o.x, y: o.y, angleDeg: o.angleDeg ?? 0 }
+  }
+  if (o.wallId) {
+    const host = walls.find((w) => w.id === o.wallId)
+    if (host) {
+      const t = typeof o.offset === 'number' ? Math.max(0.05, Math.min(0.95, o.offset)) : 0.5
+      const dx = host.x2 - host.x1
+      const dy = host.y2 - host.y1
+      return {
+        x: host.x1 + dx * t,
+        y: host.y1 + dy * t,
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+      }
+    }
+  }
+  return null
+}
+
 export function renderBlueprintSvgString(spec: HomeSpec, patch?: HomePatch | null): string {
   const bounds = computeBlueprintBounds(spec)
   const diff = extractDiffIds(patch)
@@ -180,13 +203,13 @@ export function renderBlueprintSvgString(spec: HomeSpec, patch?: HomePatch | nul
 
   // Openings (doors & windows)
   for (const o of spec.openings) {
-    if (typeof o.x !== 'number' || typeof o.y !== 'number') continue
+    const pos = resolveOpeningCoords(o, spec.walls)
+    if (!pos) continue
     const isWindow = o.catalogId.toLowerCase().includes('window')
     const color = diff.addedIds.has(o.id) ? '#4ade80' : isWindow ? '#60a5fa' : '#f59e0b'
     const w = o.width ?? (isWindow ? 1.0 : 0.9)
-    const rot = o.angleDeg ?? 0
     parts.push(
-      `<g transform="translate(${o.x.toFixed(2)},${o.y.toFixed(2)}) rotate(${rot.toFixed(1)})">` +
+      `<g transform="translate(${pos.x.toFixed(2)},${pos.y.toFixed(2)}) rotate(${pos.angleDeg.toFixed(1)})">` +
         `<rect x="${(-w / 2).toFixed(2)}" y="-0.09" width="${w.toFixed(2)}" height="0.18" fill="${color}" rx="0.02"/>` +
         '</g>',
     )
