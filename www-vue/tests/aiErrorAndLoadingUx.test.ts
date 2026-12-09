@@ -160,6 +160,57 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     expect(fastApiDetail.detail).toBe('Model does not exist')
   })
 
+  it('maps generic upstream HTTP 400/422 rejections to PROVIDER_REJECTED instead of NETWORK_UNREACHABLE', () => {
+    const generic400 = mapToAiUiError({
+      code: 'PROVIDER_REJECTED',
+      httpStatus: 400,
+      detail: JSON.stringify({
+        error: { type: 'invalid_request_error', message: 'Unsupported parameter: reasoning_effort' },
+      }),
+    })
+    expect(generic400.code).toBe('PROVIDER_REJECTED')
+    expect(generic400.title).toBe('AI Provider Rejected Request (HTTP 400)')
+    expect(generic400.title).not.toContain('Could Not Reach')
+    expect(generic400.detail).toBe('Unsupported parameter: reasoning_effort')
+    expect(generic400.retryable).toBe(true)
+
+    // Even if a legacy caller passes NETWORK_UNREACHABLE or BAD_REQUEST with HTTP 400, reclassify cleanly
+    const legacy400 = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 400,
+      detail: JSON.stringify({ error: { message: 'Missing required session header' } }),
+    })
+    expect(legacy400.code).toBe('PROVIDER_REJECTED')
+    expect(legacy400.title).toBe('AI Provider Rejected Request (HTTP 400)')
+    expect(legacy400.detail).toBe('Missing required session header')
+
+    const generic422 = mapToAiUiError({
+      code: 'BAD_REQUEST',
+      httpStatus: 422,
+      detail: 'Unprocessable entity payload',
+    })
+    expect(generic422.code).toBe('PROVIDER_REJECTED')
+    expect(generic422.title).toBe('AI Provider Rejected Request (HTTP 422)')
+    expect(generic422.detail).toBe('Unprocessable entity payload')
+
+    // Specific 400 subclasses must still resolve to their dedicated codes
+    const vision400 = mapToAiUiError({
+      code: 'PROVIDER_REJECTED',
+      httpStatus: 400,
+      detail: JSON.stringify({ error: { message: 'This model does not support image inputs' } }),
+    })
+    expect(vision400.code).toBe('VISION_UNSUPPORTED')
+
+    // True network/502 failures remain NETWORK_UNREACHABLE
+    const net502 = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 502,
+      detail: 'Bad Gateway',
+    })
+    expect(net502.code).toBe('NETWORK_UNREACHABLE')
+    expect(net502.title).toBe('Could Not Reach AI Provider')
+  })
+
   it('auto-picks Qwen/GLM flash models for opencode_go and falls back to gpt-5.4-mini for opencode', () => {
     expect(
       resolveEffectiveModel({

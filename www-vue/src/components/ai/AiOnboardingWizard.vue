@@ -156,6 +156,7 @@ async function runAiGeneration() {
       })
       return
     }
+    const runSessionId = aiStore.resetSession()
     const signal = aiStore.startOperation(
       [
         `Optimizing image (${formatBytesCompact(aiStore.preservedImage.originalBytes)} → ${formatBytesCompact(aiStore.preservedImage.compressedBytes)})`,
@@ -182,6 +183,7 @@ async function runAiGeneration() {
         catalog,
         topology: aiStore.topology,
         visionSupported,
+        sessionId: runSessionId,
         signal,
         onDelta: () => aiStore.noteTokenDelta(),
         onStage: (u) => {
@@ -220,6 +222,7 @@ async function runAiGeneration() {
     return
   }
 
+  const runSessionId = aiStore.resetSession()
   const signal = aiStore.startOperation(
     ['Preparing catalog & HA topology', 'Generating layout & linking HA devices', 'Validating geometry & entities', 'Preview ready'],
     'Preparing catalog & HA topology…',
@@ -260,6 +263,7 @@ async function runAiGeneration() {
       responseSchema: HOME_SPEC_JSON_SCHEMA,
       validateOpts: { catalog, validHaEntityIds: anonymizer ? null : validHaEntityIds },
       role: 'architect',
+      sessionId: runSessionId,
       enableTools,
       signal,
       onDelta: () => aiStore.noteTokenDelta(),

@@ -3,7 +3,12 @@ import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDevAiMiddleware, classifyUpstreamHttpError } from '../devAiMiddleware'
+import {
+  createDevAiMiddleware,
+  classifyUpstreamHttpError,
+  buildUpstreamHeaders,
+  HASWEETHOME3D_USER_AGENT,
+} from '../devAiMiddleware'
 
 function startTestServer(middleware: ReturnType<typeof createDevAiMiddleware>): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve) => {
@@ -219,10 +224,13 @@ describe('devAiMiddleware live HTTP parity tests', () => {
 
   it('validates explicit model overrides in Test Connection and accurately classifies upstream 402/400/429 errors', async () => {
     let modelsMode: 'ok' | '401' | '402' = 'ok'
-    let chatMode: 'ok' | '402' | '400_model' | '429_free' = 'ok'
+    let chatMode: 'ok' | '402' | '400_model' | '400_generic' | '429_free' = 'ok'
     let lastChatModel = ''
+    const seenChatHeaders: Array<http.IncomingHttpHeaders> = []
+    const seenModelsHeaders: Array<http.IncomingHttpHeaders> = []
     const mockUpstream = http.createServer((req, res) => {
       if (req.url === '/v1/models') {
+        seenModelsHeaders.push({ ...req.headers })
         res.setHeader('Content-Type', 'application/json')
         if (modelsMode === '401') {
           res.statusCode = 401
@@ -245,6 +253,7 @@ describe('devAiMiddleware live HTTP parity tests', () => {
         return
       }
       if (req.url === '/v1/chat/completions') {
+        seenChatHeaders.push({ ...req.headers })
         const chunks: Buffer[] = []
         req.on('data', (c: Buffer) => chunks.push(c))
         req.on('end', () => {
@@ -267,6 +276,15 @@ describe('devAiMiddleware live HTTP parity tests', () => {
             res.end(
               JSON.stringify({
                 error: { type: 'ModelDeprecated', message: 'Model is unavailable: claude-sonnet-4-5' },
+              }),
+            )
+            return
+          }
+          if (chatMode === '400_generic') {
+            res.statusCode = 400
+            res.end(
+              JSON.stringify({
+                error: { type: 'invalid_request_error', message: 'Unsupported parameter: temperature_override' },
               }),
             )
             return
@@ -331,15 +349,36 @@ describe('devAiMiddleware live HTTP parity tests', () => {
       expect(badModelProbe.probe.modelFound).toBe(false)
       expect(badModelProbe.probe.modelWarning).toContain('claude-sonnet-4-5')
 
-      // 3. Stream with blank model auto-picks glm-4.5-flash
+      // 3. Stream with explicit sessionId forwards honest User-Agent + x-opencode-session and auto-picks glm-4.5-flash
       chatMode = 'ok'
       const okStream = await fetch(`${baseUrl}/llmStream.php`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+        body: JSON.stringify({ sessionId: 'conv-uuid-1234', messages: [{ role: 'user', content: 'hi' }] }),
       })
       expect(await okStream.text()).toContain('event: done')
       expect(lastChatModel).toBe('glm-4.5-flash')
+      expect(seenChatHeaders[seenChatHeaders.length - 1]['user-agent']).toBe(HASWEETHOME3D_USER_AGENT)
+      expect(seenChatHeaders[seenChatHeaders.length - 1]['x-opencode-session']).toBe('conv-uuid-1234')
+      expect(seenModelsHeaders[seenModelsHeaders.length - 1]['user-agent']).toBe(HASWEETHOME3D_USER_AGENT)
+      expect(seenModelsHeaders[seenModelsHeaders.length - 1]['x-opencode-session']).toBe('conv-uuid-1234')
+
+      // 3b. Omitted sessionId generates distinct fresh random per-request session IDs (never static)
+      await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'req 1' }] }),
+      })
+      const sid1 = String(seenChatHeaders[seenChatHeaders.length - 1]['x-opencode-session'] ?? '')
+      await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'req 2' }] }),
+      })
+      const sid2 = String(seenChatHeaders[seenChatHeaders.length - 1]['x-opencode-session'] ?? '')
+      expect(sid1.length).toBeGreaterThan(8)
+      expect(sid2.length).toBeGreaterThan(8)
+      expect(sid1).not.toBe(sid2)
 
       // 4. Upstream 402 -> QUOTA_EXCEEDED with full extracted message (>300 chars, <=600 chars)
       chatMode = '402'
@@ -363,6 +402,18 @@ describe('devAiMiddleware live HTTP parity tests', () => {
       const modelErrText = await modelErrStream.text()
       expect(modelErrText).toContain('"code":"MODEL_NOT_FOUND"')
       expect(modelErrText).toContain('Model is unavailable: claude-sonnet-4-5')
+
+      // 5b. Generic upstream 400 -> PROVIDER_REJECTED (NOT NETWORK_UNREACHABLE) with clean detail
+      chatMode = '400_generic'
+      const generic400Stream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      const generic400Text = await generic400Stream.text()
+      expect(generic400Text).toContain('"code":"PROVIDER_REJECTED"')
+      expect(generic400Text).not.toContain('"code":"NETWORK_UNREACHABLE"')
+      expect(generic400Text).toContain('Unsupported parameter: temperature_override')
 
       // 6. Upstream 429 FreeUsageLimitError -> RATE_LIMITED
       chatMode = '429_free'
@@ -414,13 +465,29 @@ describe('devAiMiddleware live HTTP parity tests', () => {
         else process.env.LLM_API_KEY = prevKey
       }
 
-      // Direct unit check on classifyUpstreamHttpError helper (including top-level type/detail payloads)
+      // Direct unit check on classifyUpstreamHttpError helper (including top-level type/detail payloads & generic 400)
       expect(classifyUpstreamHttpError(402, '{"error":{"message":"balance is empty"}}').code).toBe('QUOTA_EXCEEDED')
       expect(classifyUpstreamHttpError(400, '{"error":{"message":"Model is unavailable"}}').code).toBe('MODEL_NOT_FOUND')
       expect(classifyUpstreamHttpError(400, '{"error":{"type":"FreeUsageLimitError","message":"limit"}}').code).toBe('RATE_LIMITED')
       expect(classifyUpstreamHttpError(400, '{"type":"FreeUsageLimitError","message":"limit"}').code).toBe('RATE_LIMITED')
       expect(classifyUpstreamHttpError(400, '{"type":"ModelDeprecated","message":"retired"}').code).toBe('MODEL_NOT_FOUND')
       expect(classifyUpstreamHttpError(400, '{"detail":"Model does not exist"}').code).toBe('MODEL_NOT_FOUND')
+      const generic400Classified = classifyUpstreamHttpError(400, '{"error":{"message":"Invalid request payload"}}')
+      expect(generic400Classified.code).toBe('PROVIDER_REJECTED')
+      expect(generic400Classified.httpStatus).toBe(400)
+      expect(generic400Classified.detail).toBe('Invalid request payload')
+
+      // Direct unit check on buildUpstreamHeaders (honest User-Agent, x-opencode-session scoping & CRLF sanitization)
+      const ocHeaders = buildUpstreamHeaders('opencode', 'openai_compat', 'oc-key', 'sess-abc\r\nX-Evil: 1')
+      expect(ocHeaders['User-Agent']).toBe('HASweetHome3D/1.2.0')
+      expect(ocHeaders['x-opencode-session']).toBe('sess-abcX-Evil: 1')
+      const openAiHeaders = buildUpstreamHeaders('openai', 'openai_compat', 'sk-key', 'sess-abc')
+      expect(openAiHeaders['User-Agent']).toBe('HASweetHome3D/1.2.0')
+      expect(openAiHeaders['x-opencode-session']).toBeUndefined()
+      const randomA = buildUpstreamHeaders('opencode_go', 'openai_compat', 'oc-key')
+      const randomB = buildUpstreamHeaders('opencode_go', 'openai_compat', 'oc-key')
+      expect(randomA['x-opencode-session']).toBeTruthy()
+      expect(randomA['x-opencode-session']).not.toBe(randomB['x-opencode-session'])
     } finally {
       await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
     }

@@ -45,6 +45,7 @@ export async function runWithSpecRepairLoop(params: {
   responseSchema: Record<string, unknown>
   validateOpts: ValidateOptions
   role?: 'architect' | 'editor'
+  sessionId?: string
   maxRepairs?: number
   enableTools?: boolean
   signal?: AbortSignal
@@ -60,6 +61,7 @@ export async function runWithSpecRepairLoop(params: {
   let res = await runner({
     task: 'generate_homespec',
     role: params.role ?? 'architect',
+    sessionId: params.sessionId,
     messages: conversation,
     responseSchema: params.responseSchema,
     enableTools: params.enableTools,
@@ -103,6 +105,7 @@ export async function runWithSpecRepairLoop(params: {
     res = await runner({
       task: 'repair_homespec',
       role: 'editor',
+      sessionId: params.sessionId,
       messages: conversation,
       responseSchema: params.responseSchema,
       signal: params.signal,
@@ -142,6 +145,7 @@ export async function runWithPatchRepairLoop(params: {
   currentSpec: HomeSpec
   responseSchema: Record<string, unknown>
   validateOpts: ValidateOptions
+  sessionId?: string
   maxRepairs?: number
   enableTools?: boolean
   signal?: AbortSignal
@@ -157,6 +161,7 @@ export async function runWithPatchRepairLoop(params: {
   let res = await runner({
     task: 'generate_homepatch',
     role: 'editor',
+    sessionId: params.sessionId,
     messages: conversation,
     responseSchema: params.responseSchema,
     enableTools: params.enableTools,
@@ -198,6 +203,7 @@ export async function runWithPatchRepairLoop(params: {
     res = await runner({
       task: 'repair_homepatch',
       role: 'editor',
+      sessionId: params.sessionId,
       messages: conversation,
       responseSchema: params.responseSchema,
       signal: params.signal,

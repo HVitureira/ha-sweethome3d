@@ -55,6 +55,8 @@ class LlmClientException extends RuntimeException
 
 class LlmClient
 {
+    public const USER_AGENT = 'HASweetHome3D/1.2.0';
+
     private const NOISE_MODEL_PATTERNS = [
         'whisper',
         'tts',
@@ -417,7 +419,7 @@ class LlmClient
             try {
                 $tagsUrl = preg_replace('#/v1$#', '', $ep['baseUrl']) . '/api/tags';
                 self::validateUrl($tagsUrl);
-                $res = self::httpJson('GET', $tagsUrl, [], null, 12);
+                $res = self::httpJson('GET', $tagsUrl, ['User-Agent: ' . self::USER_AGENT], null, 12);
                 $rawModels = [];
                 foreach (($res['body']['models'] ?? []) as $m) {
                     if (!empty($m['name'])) {
@@ -561,6 +563,7 @@ class LlmClient
         $model = self::resolveModelId($config, $role);
         $messages = is_array($request['messages'] ?? null) ? $request['messages'] : [];
         $responseSchema = is_array($request['responseSchema'] ?? null) ? $request['responseSchema'] : null;
+        $sessionId = is_string($request['sessionId'] ?? null) ? $request['sessionId'] : null;
 
         if ($ep['adapter'] === 'home_assistant') {
             self::runHomeAssistantAiTask($model, $messages, $responseSchema, $emitSse);
@@ -568,11 +571,11 @@ class LlmClient
         }
 
         if ($ep['adapter'] === 'anthropic') {
-            self::runAnthropicStream($ep, $model, $messages, $responseSchema, $emitSse);
+            self::runAnthropicStream($ep, $model, $messages, $responseSchema, $emitSse, $sessionId);
             return;
         }
 
-        self::runOpenAiCompatStream($ep, $model, $messages, $responseSchema, $emitSse, $toolSearch);
+        self::runOpenAiCompatStream($ep, $model, $messages, $responseSchema, $emitSse, $toolSearch, $sessionId);
     }
 
     private static function runHomeAssistantAiTask(
@@ -638,11 +641,12 @@ class LlmClient
         array $messages,
         ?array $responseSchema,
         callable $emitSse,
-        ?ToolSearch $toolSearch
+        ?ToolSearch $toolSearch,
+        ?string $sessionId = null
     ): void {
         $url = $ep['baseUrl'] . '/chat/completions';
         self::validateUrl($url);
-        $headers = self::buildHeaders($ep);
+        $headers = self::buildHeaders($ep, $sessionId);
 
         // Optional server-side tool-grounding loop for large homes (>250 HA entities)
         $workingMessages = $messages;
@@ -810,11 +814,12 @@ class LlmClient
         string $model,
         array $messages,
         ?array $responseSchema,
-        callable $emitSse
+        callable $emitSse,
+        ?string $sessionId = null
     ): void {
         $url = $ep['baseUrl'] . '/messages';
         self::validateUrl($url);
-        $headers = self::buildHeaders($ep);
+        $headers = self::buildHeaders($ep, $sessionId);
 
         // Convert OpenAI-style messages into Anthropic system + messages blocks
         $systemParts = [];
@@ -957,9 +962,26 @@ class LlmClient
         }
     }
 
-    private static function buildHeaders(array $ep): array
+    private static function resolveSessionId(?string $sessionId = null): string
     {
-        $headers = ['Content-Type: application/json'];
+        if (is_string($sessionId)) {
+            $cleaned = trim((string)preg_replace('/[\r\n\t\x00-\x1f\x7f]+/', '', $sessionId));
+            if ($cleaned !== '') {
+                return substr($cleaned, 0, 128);
+            }
+        }
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+
+    public static function buildHeaders(array $ep, ?string $sessionId = null): array
+    {
+        $headers = [
+            'Content-Type: application/json',
+            'User-Agent: ' . self::USER_AGENT,
+        ];
         if ($ep['adapter'] === 'anthropic') {
             $headers[] = 'x-api-key: ' . $ep['apiKey'];
             $headers[] = 'anthropic-version: 2023-06-01';
@@ -971,6 +993,9 @@ class LlmClient
                 $headers[] = 'HTTP-Referer: https://github.com/HVitureira/ha-sweethome3d';
                 $headers[] = 'X-Title: HASweetHome3D AI Authoring Assistant';
             }
+        }
+        if ($ep['provider'] === 'opencode' || $ep['provider'] === 'opencode_go') {
+            $headers[] = 'x-opencode-session: ' . self::resolveSessionId($sessionId);
         }
         return $headers;
     }
@@ -1235,6 +1260,9 @@ class LlmClient
         }
         if ($status === 504 || $status === 408) {
             return new LlmClientException('TIMEOUT', 'The AI provider timed out.', $status, null, $detail);
+        }
+        if ($status === 400 || $status === 422) {
+            return new LlmClientException('PROVIDER_REJECTED', "AI Provider Rejected Request (HTTP {$status}).", $status, $retryAfter, $detail);
         }
         return new LlmClientException('NETWORK_UNREACHABLE', "Provider returned HTTP {$status}.", $status, $retryAfter, $detail);
     }

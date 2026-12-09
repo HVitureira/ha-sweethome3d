@@ -1,16 +1,18 @@
 import { describe, it, expect, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
 import { buildCatalogIndexFromJson } from '../src/ai/catalogIndex'
-import { HOME_SPEC_JSON_SCHEMA } from '../src/ai/homeSpec'
+import { HOME_PATCH_JSON_SCHEMA, HOME_SPEC_JSON_SCHEMA } from '../src/ai/homeSpec'
 import {
   AiClientError,
   createLabelAnonymizer,
   parseSseEvents,
   streamLlmCompletion,
 } from '../src/ai/llmService'
-import { runWithSpecRepairLoop } from '../src/ai/repairLoop'
+import { runWithPatchRepairLoop, runWithSpecRepairLoop } from '../src/ai/repairLoop'
 import { runTwoStageVisionPipeline } from '../src/ai/multimodal'
+import { useAiStore } from '../src/stores/aiStore'
 
 const catalogPath = path.resolve(__dirname, '../../sweethome3d/www/lib/resources/DefaultFurnitureCatalog.json')
 const catalog = buildCatalogIndexFromJson(JSON.parse(fs.readFileSync(catalogPath, 'utf-8')))
@@ -135,5 +137,71 @@ describe('llmService, repairLoop & multimodal pipeline', () => {
     expect(stages).toContain('vision_geometry')
     expect(stages).toContain('populating_ha')
     expect(res.spec.items.some((i) => i.haEntityId === 'light.living_main')).toBe(true)
+  })
+
+  it('maintains per-conversation sessionId in aiStore and forwards it through streamLlmCompletion and repair loops', async () => {
+    setActivePinia(createPinia())
+    const store = useAiStore()
+    const initialSid = store.sessionId
+    expect(initialSid).toBeTruthy()
+    expect(initialSid.length).toBeGreaterThan(8)
+
+    // Resetting session for a new Wizard run generates a fresh sessionId
+    const wizardSid = store.resetSession()
+    expect(wizardSid).toBeTruthy()
+    expect(wizardSid).not.toBe(initialSid)
+    expect(store.sessionId).toBe(wizardSid)
+
+    // Clearing Co-Editor chat history regenerates sessionId
+    await store.clearHistory()
+    expect(store.sessionId).toBeTruthy()
+    expect(store.sessionId).not.toBe(wizardSid)
+
+    // streamLlmCompletion includes sessionId when provided and omits it when blank
+    let capturedBodies: Array<Record<string, unknown>> = []
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+      return new Response('{"name":"Ok","rooms":[],"walls":[],"openings":[],"items":[]}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    await streamLlmCompletion({
+      sessionId: store.sessionId,
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: mockFetch,
+    })
+    expect(capturedBodies[0].sessionId).toBe(store.sessionId)
+
+    await streamLlmCompletion({
+      messages: [{ role: 'user', content: 'no session' }],
+      fetchImpl: mockFetch,
+    })
+    expect('sessionId' in capturedBodies[1]).toBe(false)
+
+    // Repair loops preserve the exact sessionId across initial and repair turns
+    const seenSids: Array<string | undefined> = []
+    let turn = 0
+    await runWithPatchRepairLoop({
+      initialMessages: [{ role: 'user', content: 'add room' }],
+      currentSpec: { name: 'Demo', walls: [], rooms: [], openings: [], items: [] },
+      responseSchema: HOME_PATCH_JSON_SCHEMA,
+      validateOpts: { catalog },
+      sessionId: 'patch-sess-999',
+      streamRunner: async (p) => {
+        seenSids.push(p.sessionId)
+        turn++
+        if (turn === 1) return { text: 'not json', json: null }
+        return {
+          text: JSON.stringify({
+            summary: 'Add office room',
+            ops: [{ op: 'add_room', room: { id: 'r1', name: 'Office', points: [[0, 0], [3, 0], [3, 3], [0, 3]] } }],
+          }),
+          json: null,
+        }
+      },
+    })
+    expect(seenSids).toEqual(['patch-sess-999', 'patch-sess-999'])
   })
 })

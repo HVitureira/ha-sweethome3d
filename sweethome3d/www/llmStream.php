@@ -4,7 +4,7 @@
  *
  * Streaming Server-Sent Events (SSE) proxy endpoint for AI authoring requests.
  * Accepts POST JSON:
- *   { task?, role?: "architect"|"editor", messages, responseSchema?, enableTools?, topology? }
+ *   { task?, role?: "architect"|"editor", sessionId?, messages, responseSchema?, enableTools?, topology? }
  *
  * Emits normalized SSE events: delta, json, tool_call, usage, error, done.
  */

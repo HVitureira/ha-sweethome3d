@@ -100,7 +100,27 @@ async function clearTurnsInIdb(): Promise<void> {
   }
 }
 
+export function createSessionId(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16)
+      crypto.getRandomValues(bytes)
+      bytes[6] = (bytes[6] & 0x0f) | 0x40
+      bytes[8] = (bytes[8] & 0x3f) | 0x80
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    }
+  }
+  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`
+}
+
 export const useAiStore = defineStore('ai', () => {
+  // Per-conversation session identifier (regenerated on new Wizard run or clearing Co-Editor chat)
+  const sessionId = ref<string>(createSessionId())
+
   // Provider & HA registry state
   const config = ref<PublicLlmConfig | null>(null)
   const configLoading = ref(false)
@@ -298,8 +318,14 @@ export const useAiStore = defineStore('ai', () => {
     return full
   }
 
+  function resetSession(): string {
+    sessionId.value = createSessionId()
+    return sessionId.value
+  }
+
   async function clearHistory(): Promise<void> {
     turns.value = []
+    sessionId.value = createSessionId()
     await clearTurnsInIdb()
   }
 
@@ -324,6 +350,7 @@ export const useAiStore = defineStore('ai', () => {
   }
 
   return {
+    sessionId,
     config,
     configLoading,
     availableModels,
@@ -370,6 +397,7 @@ export const useAiStore = defineStore('ai', () => {
     openAssistantSmart,
     ensureTurnsLoaded,
     appendTurn,
+    resetSession,
     clearHistory,
     pushUndo,
     undoLastApply,

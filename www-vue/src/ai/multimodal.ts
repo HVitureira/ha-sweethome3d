@@ -104,6 +104,7 @@ export async function runTwoStageVisionPipeline(params: {
   catalog: CatalogIndex
   topology?: HaTopology | null
   visionSupported?: boolean
+  sessionId?: string
   signal?: AbortSignal
   onStage?: (update: MultimodalStageUpdate) => void
   onDelta?: (text: string) => void
@@ -169,6 +170,7 @@ export async function runTwoStageVisionPipeline(params: {
     responseSchema: HOME_SPEC_JSON_SCHEMA,
     validateOpts: { catalog: params.catalog, validHaEntityIds },
     role: 'architect',
+    sessionId: params.sessionId,
     signal: params.signal,
     streamRunner: params.streamRunner,
     onDelta: params.onDelta,

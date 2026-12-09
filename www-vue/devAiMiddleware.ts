@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as https from 'node:https'
@@ -30,6 +31,44 @@ const PRESETS = [
 const NOISE_PATTERNS = ['whisper', 'tts', 'embedding', 'embed', 'dall-e', 'moderation', 'realtime', 'transcribe', 'speech', 'rerank']
 
 const OPENCODE_FAMILY = new Set(['opencode', 'opencode_go'])
+
+export const HASWEETHOME3D_USER_AGENT = 'HASweetHome3D/1.2.0'
+
+export function resolveSessionId(rawSessionId?: unknown): string {
+  if (typeof rawSessionId === 'string') {
+    const cleaned = rawSessionId.replace(/[\r\n\t\x00-\x1f\x7f]+/g, '').trim().slice(0, 128)
+    if (cleaned) return cleaned
+  }
+  return crypto.randomUUID()
+}
+
+export function buildUpstreamHeaders(
+  provider: string,
+  adapter: string,
+  apiKey?: string,
+  sessionId?: unknown,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': HASWEETHOME3D_USER_AGENT,
+  }
+  if (adapter === 'anthropic') {
+    headers['x-api-key'] = apiKey || ''
+    headers['anthropic-version'] = '2023-06-01'
+  } else {
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`
+    }
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://github.com/HVitureira/ha-sweethome3d'
+      headers['X-Title'] = 'HASweetHome3D AI Authoring Assistant'
+    }
+  }
+  if (OPENCODE_FAMILY.has(provider)) {
+    headers['x-opencode-session'] = resolveSessionId(sessionId)
+  }
+  return headers
+}
 
 export function sharesApiKeyFamily(providerA: string, providerB: string): boolean {
   if (providerA === providerB) return true
@@ -143,6 +182,15 @@ export function classifyUpstreamHttpError(
   }
   if (status === 504 || status === 408) {
     return { code: 'TIMEOUT', httpStatus: status, message: 'The AI provider timed out.', detail }
+  }
+  if (status === 400 || status === 422) {
+    return {
+      code: 'PROVIDER_REJECTED',
+      httpStatus: status,
+      message: `AI Provider Rejected Request (HTTP ${status}).`,
+      detail,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
+    }
   }
   return { code: 'NETWORK_UNREACHABLE', httpStatus: status || 502, message: `Provider returned HTTP ${status}.`, detail, ...(retryAfterSec ? { retryAfterSec } : {}) }
 }
@@ -538,20 +586,16 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         if (eff.provider === 'ollama' && baseUrl && !baseUrl.endsWith('/v1')) {
           baseUrl += '/v1'
         }
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-        if (preset.adapter === 'anthropic') {
-          headers['x-api-key'] = eff.apiKey || ''
-          headers['anthropic-version'] = '2023-06-01'
-        } else if (eff.apiKey) {
-          headers.Authorization = `Bearer ${eff.apiKey}`
-        }
+        const headers = buildUpstreamHeaders(eff.provider, preset.adapter, eff.apiKey)
 
         const start = Date.now()
         try {
           let models: Array<{ id: string; name: string; vision: boolean; free: boolean }> = []
           if (eff.provider === 'ollama') {
             try {
-              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`)
+              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`, {
+                headers: { 'User-Agent': HASWEETHOME3D_USER_AGENT },
+              })
               if (tagsResp.ok) {
                 const tagsJson = (await tagsResp.json()) as Record<string, any>
                 models = ((tagsJson.models || []) as Array<Record<string, any>>)
@@ -632,18 +676,15 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         baseUrl += '/v1'
       }
       let model = (body.role === 'editor' && eff.editorModel ? eff.editorModel : eff.model) || preset.defaultModel
+      const effectiveSessionId = resolveSessionId(body.sessionId)
+      const upstreamHeaders = buildUpstreamHeaders(eff.provider, preset.adapter, eff.apiKey, effectiveSessionId)
       try {
         if (!model && preset.adapter !== 'home_assistant') {
-          const listHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
-          if (preset.adapter === 'anthropic') {
-            listHeaders['x-api-key'] = eff.apiKey || ''
-            listHeaders['anthropic-version'] = '2023-06-01'
-          } else if (eff.apiKey) {
-            listHeaders.Authorization = `Bearer ${eff.apiKey}`
-          }
           if (eff.provider === 'ollama') {
             try {
-              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`)
+              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`, {
+                headers: { 'User-Agent': HASWEETHOME3D_USER_AGENT },
+              })
               if (tagsResp.ok) {
                 const tagsJson = (await tagsResp.json()) as Record<string, any>
                 const ollamaModels = ((tagsJson.models || []) as Array<Record<string, any>>)
@@ -657,7 +698,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           }
           if (!model) {
             try {
-              const mResp = await fetch(`${baseUrl}/models`, { headers: listHeaders })
+              const mResp = await fetch(`${baseUrl}/models`, { headers: upstreamHeaders })
               if (mResp.ok) {
                 const mJson = (await mResp.json()) as Record<string, any>
                 const rawList = (mJson.data || mJson.models || []) as Array<Record<string, any>>
@@ -715,11 +756,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
             }))
           const upstream = await fetch(`${baseUrl}/messages`, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': eff.apiKey || '',
-              'anthropic-version': '2023-06-01',
-            },
+            headers: upstreamHeaders,
             body: JSON.stringify({ model, max_tokens: 4096, ...(system ? { system } : {}), messages: anthMessages }),
           })
           if (!upstream.ok) {
@@ -736,10 +773,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         } else {
           const upstream = await fetch(`${baseUrl}/chat/completions`, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(eff.apiKey ? { Authorization: `Bearer ${eff.apiKey}` } : {}),
-            },
+            headers: upstreamHeaders,
             body: JSON.stringify({ model, messages: body.messages || [], stream: false }),
           })
           if (!upstream.ok) {

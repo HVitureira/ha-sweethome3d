@@ -77,6 +77,7 @@ export interface LlmMessage {
 export interface StreamCompletionParams {
   task?: string
   role?: 'architect' | 'editor'
+  sessionId?: string
   messages: LlmMessage[]
   responseSchema?: Record<string, unknown>
   enableTools?: boolean
@@ -432,6 +433,7 @@ export async function streamLlmCompletion(params: StreamCompletionParams): Promi
       body: JSON.stringify({
         task: params.task ?? 'authoring',
         role: params.role ?? 'architect',
+        ...(params.sessionId?.trim() ? { sessionId: params.sessionId.trim() } : {}),
         messages: params.messages,
         responseSchema: params.responseSchema,
         enableTools: params.enableTools ?? false,
@@ -455,7 +457,11 @@ export async function streamLlmCompletion(params: StreamCompletionParams): Promi
   if (!res.ok && !contentType.includes('text/event-stream')) {
     const errJson = await res.json().catch(() => ({}))
     throw new AiClientError(
-      mapToAiUiError(errJson?.error ?? { code: 'NETWORK_UNREACHABLE', httpStatus: res.status }),
+      mapToAiUiError(
+        errJson?.error
+          ? { httpStatus: res.status, ...errJson.error }
+          : { code: 'NETWORK_UNREACHABLE', httpStatus: res.status },
+      ),
     )
   }
 

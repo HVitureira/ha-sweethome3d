@@ -10,6 +10,7 @@ export type AiErrorCode =
   | 'QUOTA_EXCEEDED'
   | 'MODEL_NOT_FOUND'
   | 'VISION_UNSUPPORTED'
+  | 'PROVIDER_REJECTED'
   | 'NETWORK_UNREACHABLE'
   | 'TIMEOUT'
   | 'STREAM_INTERRUPTED'
@@ -289,6 +290,9 @@ function resolveErrorCode(raw: RawBackendError, cleanDetail: string | undefined,
     return 'VISION_UNSUPPORTED'
   }
   if (status === 504 || status === 408) return 'TIMEOUT'
+  if (status === 400 || status === 422 || rawCode === 'PROVIDER_REJECTED') {
+    return 'PROVIDER_REJECTED'
+  }
 
   return rawCode ?? 'NETWORK_UNREACHABLE'
 }
@@ -468,6 +472,21 @@ export function mapToAiUiError(raw: RawBackendError): AiUiError {
         retryable: true,
         actions: [{ id: 'retry', label: 'Run Again', primary: true }],
       }
+
+    case 'PROVIDER_REJECTED': {
+      const statusSuffix = raw.httpStatus ? ` (HTTP ${raw.httpStatus})` : ''
+      return {
+        code,
+        title: `AI Provider Rejected Request${statusSuffix}`,
+        message: 'The AI provider rejected this request. Check the technical details below, verify your selected model or settings, or retry.',
+        detail,
+        retryable: true,
+        actions: [
+          { id: 'retry', label: 'Retry', primary: true },
+          { id: 'open_settings', label: 'Open AI Settings' },
+        ],
+      }
+    }
 
     case 'TIMEOUT':
     case 'STREAM_INTERRUPTED':

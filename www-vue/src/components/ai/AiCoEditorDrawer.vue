@@ -166,6 +166,7 @@ async function submitPatchRequest() {
       currentSpec,
       responseSchema: HOME_PATCH_JSON_SCHEMA,
       validateOpts: { catalog, validHaEntityIds: anonymizer ? null : validHaEntityIds },
+      sessionId: aiStore.sessionId,
       enableTools: !anonymizer && (aiStore.topology?.entities.length ?? 0) > 250,
       signal,
       onDelta: () => aiStore.noteTokenDelta(),
@@ -628,7 +629,7 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
 .empty-chat {
   font-size: 12px;
-  color: #8c97be;
+  color: #cbd5f0;
   line-height: 1.5;
 }
 
