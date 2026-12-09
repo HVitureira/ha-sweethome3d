@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as https from 'node:https'
 import * as path from 'node:path'
+import { createDevAiMiddleware } from './devAiMiddleware'
 
 export default defineConfig({
   base: './',
@@ -16,6 +17,7 @@ export default defineConfig({
       name: 'sh3d-dev-backend',
       configureServer(server) {
         const dataDir = path.resolve(__dirname, '../test-data')
+        server.middlewares.use(createDevAiMiddleware(path.resolve(__dirname, '..'), dataDir))
 
         server.middlewares.use((req, res, next) => {
           const urlPath = (req.url ?? '').split('?')[0]

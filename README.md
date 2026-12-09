@@ -52,8 +52,14 @@ Users can then install your add-on by adding `https://github.com/HVitureira/ha-s
 
 ```
 ha-sweethome3d/
-├── www-vue/                  # Vue 3 frontend source (TypeScript)
-│   ├── src/                  # Components, stores, services
+├── www-vue/                  # Vue 3.5 frontend source (TypeScript 5.9 + Pinia)
+│   ├── src/
+│   │   ├── ai/               # HomeSpec/Patch engine, 113-item catalogIndex, haMatcher, 4-layer validator, SH3D compiler, multimodal & repair loop
+│   │   ├── components/ai/    # AI Onboarding Wizard, Co-Editor Drawer, Settings, BlueprintPreview, ProgressStepper & ErrorBanner
+│   │   ├── composables/      # Shared useUnityExport, useFurnitureDialog
+│   │   └── stores/           # aiStore, furnitureStore, settingsStore
+│   ├── devAiMiddleware.ts    # Vite dev middleware emulating llmConfig/llmStream/haRegistry/homeSnapshot/llms.txt
+│   ├── tests/                # Vitest unit & contract suites
 │   ├── dist/                 # Build output (generated)
 │   └── package.json
 ├── sweethome3d/
@@ -61,11 +67,17 @@ ha-sweethome3d/
 │   │   ├── assets/           # ← Vue build output goes here
 │   │   ├── index.html        # Main HTML (references Vue bundle)
 │   │   ├── haApiProxy.php    # HA API proxy for entity selector
+│   │   ├── haRegistry.php    # Normalized HA floors/areas/devices/entities/aiTasks
+│   │   ├── llmConfig.php     # Dual-source AI config, noise-filtered /models & live test probe
+│   │   ├── llmStream.php     # SSE streaming proxy + BM25 large-home tool loop
+│   │   ├── homeSnapshot.php  # Rolling pre-apply .sh3x safety snapshots
+│   │   ├── mcp.php           # Opt-in isolated :8100 MCP Streamable HTTP server
+│   │   ├── llms.php          # /llms.txt agent discovery guide
 │   │   ├── unity-visualizer/ # ← Unity WebGL files baked into Docker image (see below)
-│   │   └── lib/              # SweetHome3D JS libraries
+│   │   └── lib/              # SweetHome3D JS + PHP libraries (PathGuard, LlmClient, LlmConfigStore, LovelaceWs, ToolSearch, HomeSpecSh3x)
 │   ├── Dockerfile            # Build context is ./sweethome3d — cannot reach unity-build/
 │   ├── config.yaml           # HA addon manifest
-│   └── rootfs/               # Container filesystem (nginx, PHP, init scripts)
+│   └── rootfs/               # Container filesystem (nginx :8099 + isolated :8100, PHP 8.2-FPM, init scripts)
 ├── unity-build/              # Unity WebGL output target (dev server reads from here)
 ├── test-data/                # Local test files (.sh3x homes, device JSONs)
 ├── test-config.example       # Example addon options
@@ -108,7 +120,9 @@ from `sweethome3d/www/` (configured as `publicDir`), and PHP endpoints are
 emulated by Vite middleware using `test-data/`.
 
 To enable the HA entity selector in dev mode, configure your HA address and
-long-lived access token in the Settings tab of the app.
+long-lived access token in the Settings tab of the app (or `test-data/ha-config.json`).
+
+To test the **AI Authoring Assistant** in `npm run dev` without Docker, configure a provider in the in-app **Settings** tab (saved to gitignored `.llm-dev-config.json`) or export environment variables (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`) before running `npm run dev`. `devAiMiddleware.ts` emulates `llmConfig.php`, `llmStream.php`, `haRegistry.php` (with a built-in dev sample topology fallback), `homeSnapshot.php`, and `/llms.txt`.
 
 ### Unity WebGL Build — Two Folders Explained
 
@@ -150,9 +164,11 @@ docker-compose up --build
 # 1. Create local config from example
 cp test-config.example test-config.local
 
-# 2. Edit test-config.local with your HA credentials:
+# 2. Edit test-config.local with your HA credentials (and optional llm_* / mcp_* options):
 #    "homeassistant_address": "192.168.1.100:8123"
 #    "homeassistant_token": "YOUR_LONG_LIVED_TOKEN"
+#    "llm_provider": "openrouter", "llm_api_key": "sk-or-...", "llm_model": ""
+#    "mcp_enabled": false, "mcp_token": ""
 
 # 3. Sync Unity build to Docker folder (see above)
 

@@ -1,0 +1,1091 @@
+<?php
+/**
+ * LlmClient.php
+ *
+ * Zero-dependency PHP 8.2 cURL + WebSocket LLM proxy client supporting:
+ *   1. OpenAI-compatible adapter (OpenRouter, OpenAI, Gemini, OpenCode, Ollama, custom)
+ *   2. Anthropic Messages API adapter (Claude)
+ *   3. Home Assistant native `ai_task.generate_data` adapter (via LovelaceWs.php)
+ *
+ * Security & Resilience:
+ *   - Strict SSRF guard rejecting supervisor, 172.30.32.0/23, 169.254.0.0/16,
+ *     non-http(s) schemes, and DNS-resolved blocked IPs.
+ *   - Never forwards SUPERVISOR_TOKEN to any external provider.
+ *   - Checks connection_aborted() inside CURLOPT_WRITEFUNCTION to stop billing immediately.
+ *   - Emits SSE `: keepalive` comments every 15s during silent reasoning periods.
+ *   - Auto-downgrades structured outputs: Tier 1 (json_schema) -> Tier 2 (json_object) -> Tier 3 (plain).
+ */
+
+require_once __DIR__ . '/LlmConfigStore.php';
+require_once __DIR__ . '/LovelaceWs.php';
+require_once __DIR__ . '/ToolSearch.php';
+
+class LlmClientException extends RuntimeException
+{
+    public string $errorCode;
+    public int $httpStatus;
+    public ?int $retryAfterSec;
+    public string $detail;
+
+    public function __construct(
+        string $errorCode,
+        string $message,
+        int $httpStatus = 502,
+        ?int $retryAfterSec = null,
+        string $detail = ''
+    ) {
+        parent::__construct($message, $httpStatus);
+        $this->errorCode = $errorCode;
+        $this->httpStatus = $httpStatus;
+        $this->retryAfterSec = $retryAfterSec;
+        $this->detail = $detail !== '' ? $detail : $message;
+    }
+
+    public function toArray(): array
+    {
+        return [
+            'code' => $this->errorCode,
+            'message' => $this->getMessage(),
+            'httpStatus' => $this->httpStatus,
+            'retryAfterSec' => $this->retryAfterSec,
+            'detail' => $this->detail,
+        ];
+    }
+}
+
+class LlmClient
+{
+    private const NOISE_MODEL_PATTERNS = [
+        'whisper',
+        'tts',
+        'embedding',
+        'embed',
+        'dall-e',
+        'moderation',
+        'realtime',
+        'transcribe',
+        'speech',
+        'rerank',
+        'bge-',
+        'audio-preview',
+        'imagen',
+        'veo-',
+        'sora',
+        'omni-moderation',
+    ];
+
+    /**
+     * Validate an outbound LLM URL against SSRF targets.
+     * Allows public HTTPS and LAN/RFC1918/.local HTTP(S) (for local Ollama/vLLM),
+     * while explicitly blocking HA Supervisor, cloud metadata IPs, and non-HTTP schemes.
+     */
+    public static function validateUrl(string $url): void
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            throw new LlmClientException('SSRF_BLOCKED', 'Endpoint URL is empty.', 400);
+        }
+        $parts = @parse_url($trimmed);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            throw new LlmClientException('SSRF_BLOCKED', 'Malformed endpoint URL.', 400);
+        }
+
+        $scheme = strtolower((string)$parts['scheme']);
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            throw new LlmClientException(
+                'SSRF_BLOCKED',
+                "Blocked unsupported URL scheme '{$scheme}://'. Only http:// and https:// are allowed.",
+                400
+            );
+        }
+
+        $host = strtolower(trim((string)$parts['host'], '[]'));
+        $blockedHosts = [
+            'supervisor',
+            'hassio',
+            'supervisor.local',
+            'hassio.local',
+            'metadata.google.internal',
+            'metadata',
+            '169.254.169.254',
+            '0.0.0.0',
+        ];
+        if (in_array($host, $blockedHosts, true) || str_ends_with($host, '.supervisor') || str_ends_with($host, '.hassio')) {
+            throw new LlmClientException(
+                'SSRF_BLOCKED',
+                "Blocked protected internal host '{$host}'.",
+                400
+            );
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            self::assertIpAllowed($host);
+            return;
+        }
+
+        // Resolve DNS and inspect all A/AAAA records so DNS rebinding to supervisor/metadata is blocked
+        $ips = [];
+        $aRecords = @gethostbynamel($host);
+        if (is_array($aRecords)) {
+            $ips = array_merge($ips, $aRecords);
+        }
+        if (function_exists('dns_get_record')) {
+            $aaaa = @dns_get_record($host, DNS_AAAA);
+            if (is_array($aaaa)) {
+                foreach ($aaaa as $rec) {
+                    if (!empty($rec['ipv6'])) {
+                        $ips[] = (string)$rec['ipv6'];
+                    }
+                }
+            }
+        }
+        foreach ($ips as $ip) {
+            self::assertIpAllowed($ip);
+        }
+    }
+
+    private static function assertIpAllowed(string $ip): void
+    {
+        // IPv4 checks
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $long = ip2long($ip);
+            if ($long === false) {
+                throw new LlmClientException('SSRF_BLOCKED', "Invalid IP address '{$ip}'.", 400);
+            }
+            $blockedRanges = [
+                ['172.30.32.0', 23],   // Home Assistant Supervisor docker network (172.30.32.0 - 172.30.33.255)
+                ['169.254.0.0', 16],   // Link-local / AWS/GCP/Azure metadata (169.254.169.254)
+                ['0.0.0.0', 8],        // Unspecified network
+            ];
+            foreach ($blockedRanges as [$net, $maskBits]) {
+                $netLong = ip2long($net);
+                $mask = ~((1 << (32 - $maskBits)) - 1);
+                if (($long & $mask) === ($netLong & $mask)) {
+                    throw new LlmClientException(
+                        'SSRF_BLOCKED',
+                        "Endpoint resolves to blocked address '{$ip}' ({$net}/{$maskBits}).",
+                        400
+                    );
+                }
+            }
+            return;
+        }
+
+        // IPv6 checks (link-local fe80::/10, unspecified ::)
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $lower = strtolower($ip);
+            if ($lower === '::' || str_starts_with($lower, 'fe8') || str_starts_with($lower, 'fe9') || str_starts_with($lower, 'fea') || str_starts_with($lower, 'feb')) {
+                throw new LlmClientException('SSRF_BLOCKED', "Endpoint resolves to blocked IPv6 address '{$ip}'.", 400);
+            }
+        }
+    }
+
+    /**
+     * Filter non-chat noise models (whisper, tts, embedding, dall-e, moderation, realtime).
+     */
+    public static function filterChatModels(array $models): array
+    {
+        $out = [];
+        $seen = [];
+        foreach ($models as $m) {
+            $id = is_array($m) ? trim((string)($m['id'] ?? '')) : trim((string)$m);
+            if ($id === '' || isset($seen[$id])) {
+                continue;
+            }
+            $lower = strtolower($id);
+            $isNoise = false;
+            foreach (self::NOISE_MODEL_PATTERNS as $pat) {
+                if (str_contains($lower, $pat)) {
+                    $isNoise = true;
+                    break;
+                }
+            }
+            if ($isNoise) {
+                continue;
+            }
+            $seen[$id] = true;
+            $label = is_array($m) ? (string)($m['name'] ?? $id) : $id;
+            $vision = is_array($m) && array_key_exists('vision', $m)
+                ? (bool)$m['vision']
+                : self::inferVisionSupport($lower);
+            $free = is_array($m) && array_key_exists('free', $m)
+                ? (bool)$m['free']
+                : str_contains($lower, ':free');
+            $out[] = [
+                'id' => $id,
+                'name' => $label,
+                'vision' => $vision,
+                'free' => $free,
+            ];
+        }
+        return $out;
+    }
+
+    private static function inferVisionSupport(string $lowerId): bool
+    {
+        foreach (['gpt-4o', 'gpt-4.1', 'gpt-5', 'claude-3', 'claude-4', 'claude-sonnet', 'claude-opus', 'claude-haiku', 'gemini-', 'llava', 'qwen2.5-vl', 'qwen-vl', 'pixtral', 'llama-3.2-11b-vision', 'llama-3.2-90b-vision', 'openrouter/auto'] as $k) {
+            if (str_contains($lowerId, $k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Resolve effective base URL and adapter for a config array.
+     */
+    public static function resolveProviderEndpoint(array $config): array
+    {
+        $provider = (string)($config['provider'] ?? 'none');
+        $presets = LlmConfigStore::getProviderPresets();
+        if ($provider === 'none' || !isset($presets[$provider])) {
+            throw new LlmClientException('NOT_CONFIGURED', 'No AI provider is configured yet.', 400);
+        }
+        $preset = $presets[$provider];
+        if ($preset['requiresKey'] && trim((string)($config['apiKey'] ?? '')) === '') {
+            throw new LlmClientException('NOT_CONFIGURED', "An API key is required for {$preset['label']}.", 400);
+        }
+
+        $baseUrl = trim((string)($config['baseUrl'] ?? ''));
+        if ($baseUrl === '') {
+            $baseUrl = (string)$preset['defaultBaseUrl'];
+        }
+        $baseUrl = rtrim($baseUrl, '/');
+
+        // Normalize Ollama URLs if user entered http://host:11434 without /v1
+        if ($provider === 'ollama' && $baseUrl !== '' && !str_ends_with($baseUrl, '/v1')) {
+            $baseUrl .= '/v1';
+        }
+
+        if ($preset['adapter'] !== 'home_assistant') {
+            if ($baseUrl === '') {
+                throw new LlmClientException('NOT_CONFIGURED', "Base URL is required for {$preset['label']}.", 400);
+            }
+            self::validateUrl($baseUrl);
+        }
+
+        return [
+            'provider' => $provider,
+            'adapter' => $preset['adapter'],
+            'baseUrl' => $baseUrl,
+            'defaultModel' => (string)$preset['defaultModel'],
+            'apiKey' => trim((string)($config['apiKey'] ?? '')),
+            'label' => $preset['label'],
+        ];
+    }
+
+    /**
+     * Resolve the active model ID (supports Automatic-by-default + editor role override).
+     */
+    public static function resolveModelId(array $config, string $role = 'architect'): string
+    {
+        $ep = self::resolveProviderEndpoint($config);
+        $editorModel = trim((string)($config['editorModel'] ?? ''));
+        $primaryModel = trim((string)($config['model'] ?? ''));
+
+        if ($role === 'editor' && $editorModel !== '') {
+            return $editorModel;
+        }
+        if ($primaryModel !== '') {
+            return $primaryModel;
+        }
+        if ($ep['defaultModel'] !== '') {
+            return $ep['defaultModel'];
+        }
+
+        // Dynamic auto-detection for home_assistant, ollama, openai_compatible
+        if ($ep['adapter'] === 'home_assistant') {
+            require_once dirname(__DIR__) . '/haRegistry.php';
+            $topo = ha_registry_build_topology();
+            if (!empty($topo['aiTasks'][0]['entity_id'])) {
+                return (string)$topo['aiTasks'][0]['entity_id'];
+            }
+            throw new LlmClientException(
+                'MODEL_NOT_FOUND',
+                'No ai_task.* entity found in Home Assistant. Configure an AI Task integration in HA Settings -> Devices & Services.',
+                404
+            );
+        }
+
+        $models = self::listModels($config);
+        if (!empty($models[0]['id'])) {
+            return (string)$models[0]['id'];
+        }
+        throw new LlmClientException(
+            'MODEL_NOT_FOUND',
+            "No models detected from {$ep['label']}. Enter a model ID in AI Settings.",
+            404
+        );
+    }
+
+    /**
+     * List available chat-capable models (noise-filtered).
+     */
+    public static function listModels(array $config): array
+    {
+        $ep = self::resolveProviderEndpoint($config);
+
+        if ($ep['adapter'] === 'home_assistant') {
+            require_once dirname(__DIR__) . '/haRegistry.php';
+            $topo = ha_registry_build_topology();
+            $out = [];
+            foreach (($topo['aiTasks'] ?? []) as $t) {
+                $out[] = [
+                    'id' => (string)$t['entity_id'],
+                    'name' => (string)($t['name'] ?? $t['entity_id']),
+                    'vision' => false,
+                    'free' => false,
+                ];
+            }
+            return $out;
+        }
+
+        // Ollama native /api/tags fallback if /v1/models fails or returns empty
+        if ($ep['provider'] === 'ollama') {
+            try {
+                $tagsUrl = preg_replace('#/v1$#', '', $ep['baseUrl']) . '/api/tags';
+                self::validateUrl($tagsUrl);
+                $res = self::httpJson('GET', $tagsUrl, [], null, 12);
+                $rawModels = [];
+                foreach (($res['body']['models'] ?? []) as $m) {
+                    if (!empty($m['name'])) {
+                        $rawModels[] = ['id' => (string)$m['name'], 'name' => (string)$m['name']];
+                    }
+                }
+                if (count($rawModels) > 0) {
+                    return self::filterChatModels($rawModels);
+                }
+            } catch (Throwable $ignored) {
+                // fall through to /v1/models
+            }
+        }
+
+        $headers = self::buildHeaders($ep);
+        $url = $ep['baseUrl'] . '/models';
+        self::validateUrl($url);
+
+        try {
+            $res = self::httpJson('GET', $url, $headers, null, 15);
+            $list = $res['body']['data'] ?? $res['body']['models'] ?? [];
+            $mapped = [];
+            if (is_array($list)) {
+                foreach ($list as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $id = (string)($item['id'] ?? $item['name'] ?? '');
+                    if ($id === '') {
+                        continue;
+                    }
+                    $arch = is_array($item['architecture'] ?? null) ? $item['architecture'] : [];
+                    $modality = strtolower((string)($arch['modality'] ?? ''));
+                    $inputMods = is_array($arch['input_modalities'] ?? null) ? $arch['input_modalities'] : [];
+                    $hasVision = str_contains($modality, 'image')
+                        || in_array('image', $inputMods, true)
+                        || self::inferVisionSupport(strtolower($id));
+                    $pricing = is_array($item['pricing'] ?? null) ? $item['pricing'] : [];
+                    $isFree = str_contains(strtolower($id), ':free')
+                        || (isset($pricing['prompt'], $pricing['completion'])
+                            && (float)$pricing['prompt'] === 0.0
+                            && (float)$pricing['completion'] === 0.0);
+
+                    $mapped[] = [
+                        'id' => $id,
+                        'name' => (string)($item['display_name'] ?? $item['name'] ?? $id),
+                        'vision' => $hasVision,
+                        'free' => $isFree,
+                    ];
+                }
+            }
+            return self::filterChatModels($mapped);
+        } catch (LlmClientException $e) {
+            // Anthropic older keys or some custom proxies may not expose GET /models
+            if ($ep['adapter'] === 'anthropic' && $e->httpStatus === 404) {
+                return self::filterChatModels([
+                    ['id' => 'claude-sonnet-4-5', 'name' => 'Claude Sonnet 4.5', 'vision' => true],
+                    ['id' => 'claude-haiku-4-5', 'name' => 'Claude Haiku 4.5', 'vision' => true],
+                    ['id' => 'claude-opus-4-1', 'name' => 'Claude Opus 4.1', 'vision' => true],
+                ]);
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Live health & capability probe for AI Settings ("Test Connection").
+     */
+    public static function testConnection(array $config): array
+    {
+        $start = microtime(true);
+        $ep = self::resolveProviderEndpoint($config);
+        $models = self::listModels($config);
+        $latencyMs = (int)round((microtime(true) - $start) * 1000);
+
+        $resolvedModel = '';
+        try {
+            $resolvedModel = self::resolveModelId($config, 'architect');
+        } catch (LlmClientException $e) {
+            if (count($models) === 0) {
+                throw $e;
+            }
+            $resolvedModel = $models[0]['id'];
+        }
+
+        $visionReady = false;
+        foreach ($models as $m) {
+            if ($m['id'] === $resolvedModel && !empty($m['vision'])) {
+                $visionReady = true;
+                break;
+            }
+        }
+        if (!$visionReady && $ep['adapter'] !== 'home_assistant') {
+            $visionReady = self::inferVisionSupport(strtolower($resolvedModel));
+        }
+
+        return [
+            'ok' => true,
+            'provider' => $ep['provider'],
+            'resolvedModel' => $resolvedModel,
+            'latencyMs' => $latencyMs,
+            'modelCount' => count($models),
+            'visionReady' => $visionReady,
+            'structuredOutputTier' => $ep['adapter'] === 'home_assistant' ? 2 : 1,
+            'checkedAt' => gmdate('c'),
+        ];
+    }
+
+    /**
+     * Stream a chat/authoring completion to the client as normalized SSE events:
+     *   event: delta | json | tool_call | usage | error | done
+     */
+    public static function streamCompletion(
+        array $config,
+        array $request,
+        callable $emitSse,
+        ?ToolSearch $toolSearch = null
+    ): void {
+        $ep = self::resolveProviderEndpoint($config);
+        $role = (($request['role'] ?? 'architect') === 'editor') ? 'editor' : 'architect';
+        $model = self::resolveModelId($config, $role);
+        $messages = is_array($request['messages'] ?? null) ? $request['messages'] : [];
+        $responseSchema = is_array($request['responseSchema'] ?? null) ? $request['responseSchema'] : null;
+
+        if ($ep['adapter'] === 'home_assistant') {
+            self::runHomeAssistantAiTask($model, $messages, $responseSchema, $emitSse);
+            return;
+        }
+
+        if ($ep['adapter'] === 'anthropic') {
+            self::runAnthropicStream($ep, $model, $messages, $responseSchema, $emitSse);
+            return;
+        }
+
+        self::runOpenAiCompatStream($ep, $model, $messages, $responseSchema, $emitSse, $toolSearch);
+    }
+
+    private static function runHomeAssistantAiTask(
+        string $entityId,
+        array $messages,
+        ?array $responseSchema,
+        callable $emitSse
+    ): void {
+        // Combine system + user messages into instructions for ai_task.generate_data
+        $parts = [];
+        foreach ($messages as $msg) {
+            $r = strtoupper((string)($msg['role'] ?? 'user'));
+            $content = $msg['content'] ?? '';
+            if (is_array($content)) {
+                foreach ($content as $part) {
+                    if (is_array($part) && ($part['type'] ?? '') === 'image_url') {
+                        throw new LlmClientException(
+                            'VISION_UNSUPPORTED',
+                            'Home Assistant AI Task does not accept floor-plan images via this bridge. Switch to a vision-capable BYOK provider or describe your home in text.',
+                            400
+                        );
+                    }
+                    if (is_array($part) && isset($part['text'])) {
+                        $parts[] = "[{$r}] " . (string)$part['text'];
+                    }
+                }
+            } else {
+                $parts[] = "[{$r}] " . (string)$content;
+            }
+        }
+        $instructions = implode("\n\n", $parts);
+        if ($responseSchema !== null) {
+            $instructions .= "\n\nRespond ONLY with valid raw JSON matching the requested schema. Do not wrap in markdown code fences.";
+        }
+
+        try {
+            $res = ha_ws_call_ai_task($entityId, $instructions, null, 120);
+        } catch (LovelaceWsTransientError $e) {
+            $isTimeout = str_contains($e->getMessage(), 'timeout');
+            throw new LlmClientException(
+                $isTimeout ? 'TIMEOUT' : 'NETWORK_UNREACHABLE',
+                'Home Assistant AI Task request failed: ' . $e->getMessage(),
+                $isTimeout ? 504 : 502
+            );
+        } catch (LovelaceWsError $e) {
+            throw new LlmClientException('MODEL_NOT_FOUND', $e->getMessage(), 502);
+        }
+
+        $data = $res['response']['data'] ?? $res['data'] ?? $res['response'] ?? $res;
+        $text = is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_SLASHES);
+
+        $emitSse('delta', ['text' => $text]);
+        $decoded = is_array($data) ? $data : json_decode(self::stripJsonFences($text), true);
+        if (is_array($decoded)) {
+            $emitSse('json', ['data' => $decoded]);
+        }
+        $emitSse('done', ['model' => $entityId, 'provider' => 'home_assistant']);
+    }
+
+    private static function runOpenAiCompatStream(
+        array $ep,
+        string $model,
+        array $messages,
+        ?array $responseSchema,
+        callable $emitSse,
+        ?ToolSearch $toolSearch
+    ): void {
+        $url = $ep['baseUrl'] . '/chat/completions';
+        self::validateUrl($url);
+        $headers = self::buildHeaders($ep);
+
+        // Optional server-side tool-grounding loop for large homes (>250 HA entities)
+        $workingMessages = $messages;
+        if ($toolSearch !== null) {
+            $tools = ToolSearch::getToolDefinitions();
+            for ($turn = 0; $turn < 4; $turn++) {
+                $toolPayload = [
+                    'model' => $model,
+                    'messages' => $workingMessages,
+                    'tools' => $tools,
+                    'tool_choice' => 'auto',
+                    'stream' => false,
+                ];
+                try {
+                    $toolRes = self::httpJson('POST', $url, $headers, $toolPayload, 90);
+                } catch (LlmClientException $e) {
+                    // If model/provider doesn't support tools, break cleanly to direct generation
+                    if ($e->httpStatus === 400 || $e->httpStatus === 422) {
+                        break;
+                    }
+                    throw $e;
+                }
+                $choiceMsg = $toolRes['body']['choices'][0]['message'] ?? null;
+                $toolCalls = is_array($choiceMsg['tool_calls'] ?? null) ? $choiceMsg['tool_calls'] : [];
+                if (count($toolCalls) === 0) {
+                    // Model answered directly without needing more tool calls
+                    $directText = (string)($choiceMsg['content'] ?? '');
+                    if ($directText !== '') {
+                        $emitSse('delta', ['text' => $directText]);
+                        $parsed = json_decode(self::stripJsonFences($directText), true);
+                        if (is_array($parsed)) {
+                            $emitSse('json', ['data' => $parsed]);
+                        }
+                        if (!empty($toolRes['body']['usage'])) {
+                            $emitSse('usage', $toolRes['body']['usage']);
+                        }
+                        $emitSse('done', ['model' => $model, 'provider' => $ep['provider']]);
+                        return;
+                    }
+                    break;
+                }
+
+                $workingMessages[] = $choiceMsg;
+                foreach ($toolCalls as $tc) {
+                    $fnName = (string)($tc['function']['name'] ?? '');
+                    $fnArgs = json_decode((string)($tc['function']['arguments'] ?? '{}'), true);
+                    if (!is_array($fnArgs)) {
+                        $fnArgs = [];
+                    }
+                    $emitSse('tool_call', ['name' => $fnName, 'arguments' => $fnArgs]);
+                    $result = $toolSearch->execute($fnName, $fnArgs);
+                    $workingMessages[] = [
+                        'role' => 'tool',
+                        'tool_call_id' => (string)($tc['id'] ?? ('call_' . $turn)),
+                        'content' => json_encode($result, JSON_UNESCAPED_SLASHES),
+                    ];
+                }
+            }
+        }
+
+        // Tier 1 (json_schema) -> Tier 2 (json_object) -> Tier 3 (plain prompt) auto-downgrade
+        $tiers = $responseSchema !== null ? [1, 2, 3] : [3];
+        $lastErr = null;
+
+        foreach ($tiers as $tier) {
+            $payload = [
+                'model' => $model,
+                'messages' => $workingMessages,
+                'stream' => true,
+            ];
+            if ($tier === 1 && $responseSchema !== null) {
+                $payload['response_format'] = [
+                    'type' => 'json_schema',
+                    'json_schema' => [
+                        'name' => 'home_authoring_response',
+                        'strict' => false,
+                        'schema' => $responseSchema,
+                    ],
+                ];
+            } elseif ($tier === 2) {
+                $payload['response_format'] = ['type' => 'json_object'];
+            }
+
+            try {
+                $accText = '';
+                $usage = null;
+                self::streamCurlSse(
+                    $url,
+                    $headers,
+                    $payload,
+                    function (string $dataLine) use ($emitSse, &$accText, &$usage): void {
+                        if ($dataLine === '[DONE]') {
+                            return;
+                        }
+                        $chunk = json_decode($dataLine, true);
+                        if (!is_array($chunk)) {
+                            return;
+                        }
+                        $delta = $chunk['choices'][0]['delta']['content'] ?? null;
+                        if (is_string($delta) && $delta !== '') {
+                            $accText .= $delta;
+                            $emitSse('delta', ['text' => $delta]);
+                        }
+                        if (!empty($chunk['usage']) && is_array($chunk['usage'])) {
+                            $usage = $chunk['usage'];
+                        }
+                    },
+                    function (string $rawBody) use ($emitSse, &$accText, &$usage): void {
+                        // Buffered non-SSE JSON fallback
+                        $decoded = json_decode($rawBody, true);
+                        if (is_array($decoded)) {
+                            $text = (string)($decoded['choices'][0]['message']['content'] ?? '');
+                            if ($text !== '') {
+                                $accText = $text;
+                                $emitSse('delta', ['text' => $text]);
+                            }
+                            if (!empty($decoded['usage']) && is_array($decoded['usage'])) {
+                                $usage = $decoded['usage'];
+                            }
+                        }
+                    }
+                );
+
+                if ($accText !== '') {
+                    $parsed = json_decode(self::stripJsonFences($accText), true);
+                    if (is_array($parsed)) {
+                        $emitSse('json', ['data' => $parsed]);
+                    }
+                }
+                if ($usage !== null) {
+                    $emitSse('usage', $usage);
+                }
+                $emitSse('done', ['model' => $model, 'provider' => $ep['provider'], 'tier' => $tier]);
+                return;
+            } catch (LlmClientException $e) {
+                $lastErr = $e;
+                // Downgrade structured output tier only on 400/422 schema/format rejections
+                $lowerMsg = strtolower($e->detail);
+                $isFormatReject = ($e->httpStatus === 400 || $e->httpStatus === 422)
+                    && (str_contains($lowerMsg, 'response_format')
+                        || str_contains($lowerMsg, 'json_schema')
+                        || str_contains($lowerMsg, 'json_object')
+                        || str_contains($lowerMsg, 'structured'));
+                if ($tier < 3 && $isFormatReject) {
+                    continue;
+                }
+                throw $e;
+            }
+        }
+
+        if ($lastErr !== null) {
+            throw $lastErr;
+        }
+    }
+
+    private static function runAnthropicStream(
+        array $ep,
+        string $model,
+        array $messages,
+        ?array $responseSchema,
+        callable $emitSse
+    ): void {
+        $url = $ep['baseUrl'] . '/messages';
+        self::validateUrl($url);
+        $headers = self::buildHeaders($ep);
+
+        // Convert OpenAI-style messages into Anthropic system + messages blocks
+        $systemParts = [];
+        $anthMessages = [];
+        foreach ($messages as $m) {
+            $role = (string)($m['role'] ?? 'user');
+            $content = $m['content'] ?? '';
+            if ($role === 'system') {
+                $systemParts[] = is_string($content) ? $content : json_encode($content);
+                continue;
+            }
+            $blocks = [];
+            if (is_array($content)) {
+                foreach ($content as $part) {
+                    if (!is_array($part)) {
+                        continue;
+                    }
+                    if (($part['type'] ?? '') === 'text') {
+                        $blocks[] = ['type' => 'text', 'text' => (string)($part['text'] ?? '')];
+                    } elseif (($part['type'] ?? '') === 'image_url') {
+                        $dataUrl = (string)($part['image_url']['url'] ?? '');
+                        if (preg_match('#^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$#s', $dataUrl, $matches)) {
+                            $blocks[] = [
+                                'type' => 'image',
+                                'source' => [
+                                    'type' => 'base64',
+                                    'media_type' => $matches[1],
+                                    'data' => $matches[2],
+                                ],
+                            ];
+                        }
+                    }
+                }
+            } else {
+                $blocks[] = ['type' => 'text', 'text' => (string)$content];
+            }
+            $anthMessages[] = [
+                'role' => $role === 'assistant' ? 'assistant' : 'user',
+                'content' => $blocks,
+            ];
+        }
+
+        $basePayload = [
+            'model' => $model,
+            'max_tokens' => 4096,
+            'messages' => $anthMessages,
+            'stream' => true,
+        ];
+        if (count($systemParts) > 0) {
+            $basePayload['system'] = implode("\n\n", $systemParts);
+        }
+
+        // Try GA output_config.format (json_schema), then fallback to forced tool call
+        $modes = $responseSchema !== null ? ['output_config', 'forced_tool', 'plain'] : ['plain'];
+        foreach ($modes as $mode) {
+            $payload = $basePayload;
+            if ($mode === 'output_config' && $responseSchema !== null) {
+                $payload['output_config'] = [
+                    'format' => [
+                        'type' => 'json_schema',
+                        'schema' => $responseSchema,
+                    ],
+                ];
+            } elseif ($mode === 'forced_tool' && $responseSchema !== null) {
+                $payload['tools'] = [[
+                    'name' => 'emit_home_authoring',
+                    'description' => 'Return the structured HomeSpec or HomePatch JSON output.',
+                    'input_schema' => $responseSchema,
+                ]];
+                $payload['tool_choice'] = ['type' => 'tool', 'name' => 'emit_home_authoring'];
+            }
+
+            try {
+                $accText = '';
+                $usage = null;
+                self::streamCurlSse(
+                    $url,
+                    $headers,
+                    $payload,
+                    function (string $dataLine) use ($emitSse, &$accText, &$usage): void {
+                        $evt = json_decode($dataLine, true);
+                        if (!is_array($evt)) {
+                            return;
+                        }
+                        $type = (string)($evt['type'] ?? '');
+                        if ($type === 'content_block_delta') {
+                            $delta = $evt['delta'] ?? [];
+                            if (($delta['type'] ?? '') === 'text_delta' && isset($delta['text'])) {
+                                $accText .= (string)$delta['text'];
+                                $emitSse('delta', ['text' => (string)$delta['text']]);
+                            } elseif (($delta['type'] ?? '') === 'input_json_delta' && isset($delta['partial_json'])) {
+                                $accText .= (string)$delta['partial_json'];
+                                $emitSse('delta', ['text' => (string)$delta['partial_json']]);
+                            }
+                        } elseif ($type === 'message_delta' && !empty($evt['usage'])) {
+                            $usage = $evt['usage'];
+                        }
+                    },
+                    function (string $rawBody) use ($emitSse, &$accText): void {
+                        $decoded = json_decode($rawBody, true);
+                        if (!is_array($decoded) || !is_array($decoded['content'] ?? null)) {
+                            return;
+                        }
+                        foreach ($decoded['content'] as $blk) {
+                            if (($blk['type'] ?? '') === 'text' && isset($blk['text'])) {
+                                $accText .= (string)$blk['text'];
+                                $emitSse('delta', ['text' => (string)$blk['text']]);
+                            } elseif (($blk['type'] ?? '') === 'tool_use' && isset($blk['input'])) {
+                                $json = json_encode($blk['input'], JSON_UNESCAPED_SLASHES);
+                                $accText .= $json;
+                                $emitSse('delta', ['text' => $json]);
+                            }
+                        }
+                    }
+                );
+
+                if ($accText !== '') {
+                    $parsed = json_decode(self::stripJsonFences($accText), true);
+                    if (is_array($parsed)) {
+                        $emitSse('json', ['data' => $parsed]);
+                    }
+                }
+                if ($usage !== null) {
+                    $emitSse('usage', $usage);
+                }
+                $emitSse('done', ['model' => $model, 'provider' => 'anthropic', 'mode' => $mode]);
+                return;
+            } catch (LlmClientException $e) {
+                if ($mode !== 'plain' && ($e->httpStatus === 400 || $e->httpStatus === 422)) {
+                    continue;
+                }
+                throw $e;
+            }
+        }
+    }
+
+    private static function buildHeaders(array $ep): array
+    {
+        $headers = ['Content-Type: application/json'];
+        if ($ep['adapter'] === 'anthropic') {
+            $headers[] = 'x-api-key: ' . $ep['apiKey'];
+            $headers[] = 'anthropic-version: 2023-06-01';
+        } else {
+            if ($ep['apiKey'] !== '') {
+                $headers[] = 'Authorization: Bearer ' . $ep['apiKey'];
+            }
+            if ($ep['provider'] === 'openrouter') {
+                $headers[] = 'HTTP-Referer: https://github.com/HVitureira/ha-sweethome3d';
+                $headers[] = 'X-Title: HASweetHome3D AI Authoring Assistant';
+            }
+        }
+        return $headers;
+    }
+
+    private static function httpJson(
+        string $method,
+        string $url,
+        array $headers,
+        ?array $body,
+        int $timeoutSec
+    ): array {
+        $ch = curl_init($url);
+        $respHeaders = [];
+        $opts = [
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => $timeoutSec,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$respHeaders) {
+                $len = strlen($line);
+                $parts = explode(':', $line, 2);
+                if (count($parts) === 2) {
+                    $respHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+                }
+                return $len;
+            },
+        ];
+        if ($body !== null) {
+            $opts[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_SLASHES);
+        }
+        curl_setopt_array($ch, $opts);
+        $raw = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErrno = curl_errno($ch);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+
+        if ($curlErrno !== 0) {
+            throw self::mapCurlError($curlErrno, $curlErr);
+        }
+        if ($httpCode < 200 || $httpCode >= 300) {
+            throw self::mapHttpError($httpCode, (string)$raw, $respHeaders);
+        }
+        $decoded = json_decode((string)$raw, true);
+        return ['status' => $httpCode, 'headers' => $respHeaders, 'body' => is_array($decoded) ? $decoded : []];
+    }
+
+    private static function streamCurlSse(
+        string $url,
+        array $headers,
+        array $body,
+        callable $onDataLine,
+        callable $onNonSseBody
+    ): void {
+        $ch = curl_init($url);
+        $respHeaders = [];
+        $httpStatus = 0;
+        $isSse = false;
+        $lineBuf = '';
+        $nonSseBuf = '';
+        $lastFlushAt = time();
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_HTTPHEADER => array_merge($headers, ['Accept: text/event-stream, application/json']),
+            CURLOPT_POSTFIELDS => json_encode($body, JSON_UNESCAPED_SLASHES),
+            CURLOPT_RETURNTRANSFER => false,
+            CURLOPT_TIMEOUT => 170,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_NOPROGRESS => false,
+            CURLOPT_PROGRESSFUNCTION => function () use (&$lastFlushAt): int {
+                if (connection_aborted()) {
+                    return 1; // abort upstream cURL immediately
+                }
+                $now = time();
+                if ($now - $lastFlushAt >= 15) {
+                    echo ": keepalive\n\n";
+                    if (ob_get_level() > 0) {
+                        @ob_flush();
+                    }
+                    @flush();
+                    $lastFlushAt = $now;
+                }
+                return 0;
+            },
+            CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$respHeaders, &$httpStatus, &$isSse) {
+                $len = strlen($line);
+                if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+                    $httpStatus = (int)$m[1];
+                } else {
+                    $parts = explode(':', $line, 2);
+                    if (count($parts) === 2) {
+                        $k = strtolower(trim($parts[0]));
+                        $v = trim($parts[1]);
+                        $respHeaders[$k] = $v;
+                        if ($k === 'content-type' && str_contains(strtolower($v), 'text/event-stream')) {
+                            $isSse = true;
+                        }
+                    }
+                }
+                return $len;
+            },
+            CURLOPT_WRITEFUNCTION => function ($ch, $chunk) use (&$httpStatus, &$isSse, &$lineBuf, &$nonSseBuf, &$lastFlushAt, $onDataLine): int {
+                if (connection_aborted()) {
+                    return 0; // triggers CURLE_WRITE_ERROR and closes upstream socket
+                }
+                $lastFlushAt = time();
+                if ($httpStatus >= 400) {
+                    $nonSseBuf .= $chunk;
+                    return strlen($chunk);
+                }
+                if (!$isSse && !str_contains($chunk, 'data:')) {
+                    $nonSseBuf .= $chunk;
+                    return strlen($chunk);
+                }
+                $isSse = true;
+                $lineBuf .= $chunk;
+                while (($pos = strpos($lineBuf, "\n")) !== false) {
+                    $line = trim(substr($lineBuf, 0, $pos));
+                    $lineBuf = substr($lineBuf, $pos + 1);
+                    if ($line === '' || str_starts_with($line, ':')) {
+                        continue;
+                    }
+                    if (str_starts_with($line, 'data:')) {
+                        $data = ltrim(substr($line, 5));
+                        $onDataLine($data);
+                    }
+                }
+                return strlen($chunk);
+            },
+        ]);
+
+        curl_exec($ch);
+        $curlErrno = curl_errno($ch);
+        $curlErr = curl_error($ch);
+        $finalCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if (connection_aborted()) {
+            return;
+        }
+        if ($curlErrno !== 0) {
+            throw self::mapCurlError($curlErrno, $curlErr);
+        }
+        $code = $finalCode ?: $httpStatus;
+        if ($code < 200 || $code >= 300) {
+            throw self::mapHttpError($code, $nonSseBuf, $respHeaders);
+        }
+        if (!$isSse && $nonSseBuf !== '') {
+            $onNonSseBody($nonSseBuf);
+        } elseif ($isSse && trim($lineBuf) !== '' && str_starts_with(trim($lineBuf), 'data:')) {
+            $onDataLine(ltrim(substr(trim($lineBuf), 5)));
+        }
+    }
+
+    private static function mapCurlError(int $errno, string $err): LlmClientException
+    {
+        if ($errno === CURLE_OPERATION_TIMEDOUT) {
+            return new LlmClientException('TIMEOUT', 'The AI provider took too long to respond.', 504, null, $err);
+        }
+        if ($errno === CURLE_PARTIAL_FILE || $errno === CURLE_RECV_ERROR) {
+            return new LlmClientException('STREAM_INTERRUPTED', 'Connection was interrupted while receiving the AI response.', 502, null, $err);
+        }
+        return new LlmClientException('NETWORK_UNREACHABLE', "Could not reach AI provider: {$err}", 502, null, $err);
+    }
+
+    private static function mapHttpError(int $status, string $rawBody, array $headers): LlmClientException
+    {
+        $detail = '';
+        $decoded = json_decode($rawBody, true);
+        if (is_array($decoded)) {
+            $err = $decoded['error'] ?? null;
+            if (is_array($err) && !empty($err['message'])) {
+                $detail = (string)$err['message'];
+            } elseif (is_string($err)) {
+                $detail = $err;
+            } elseif (!empty($decoded['message'])) {
+                $detail = (string)$decoded['message'];
+            }
+        }
+        if ($detail === '') {
+            $detail = trim(substr($rawBody, 0, 300)) ?: "HTTP {$status}";
+        }
+        $lower = strtolower($detail);
+
+        $retryAfter = null;
+        if (!empty($headers['retry-after']) && is_numeric($headers['retry-after'])) {
+            $retryAfter = max(1, min(300, (int)$headers['retry-after']));
+        }
+
+        if ($status === 401 || $status === 403) {
+            return new LlmClientException('AUTH_INVALID', 'API key was rejected by the provider.', $status, null, $detail);
+        }
+        if ($status === 402 || str_contains($lower, 'insufficient_quota') || str_contains($lower, 'credit balance') || str_contains($lower, 'billing')) {
+            return new LlmClientException('QUOTA_EXCEEDED', 'Provider account quota or credits exhausted.', $status, null, $detail);
+        }
+        if ($status === 429) {
+            return new LlmClientException('RATE_LIMITED', 'Provider rate limit reached. Please wait before retrying.', 429, $retryAfter ?? 15, $detail);
+        }
+        if ($status === 404 || str_contains($lower, 'model_not_found') || str_contains($lower, 'does not exist')) {
+            return new LlmClientException('MODEL_NOT_FOUND', 'The selected model was not found by the provider.', 404, null, $detail);
+        }
+        if (str_contains($lower, 'vision') || str_contains($lower, 'image_url') || str_contains($lower, 'does not support image') || str_contains($lower, 'multimodal')) {
+            return new LlmClientException('VISION_UNSUPPORTED', 'The active model does not support image analysis.', 400, null, $detail);
+        }
+        if ($status === 504 || $status === 408) {
+            return new LlmClientException('TIMEOUT', 'The AI provider timed out.', $status, null, $detail);
+        }
+        return new LlmClientException('NETWORK_UNREACHABLE', "Provider returned HTTP {$status}.", $status, $retryAfter, $detail);
+    }
+
+    public static function stripJsonFences(string $text): string
+    {
+        $trimmed = trim($text);
+        if (preg_match('/^```(?:json)?\s*\n(.*?)\n```$/s', $trimmed, $m)) {
+            return trim($m[1]);
+        }
+        return $trimmed;
+    }
+}

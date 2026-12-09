@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
-    <div id="ha-export-buttons">
+    <div id="ha-export-buttons" :class="{ 'ha-export-buttons--shifted': aiStore.drawerOpen }">
       <button
         id="ha-export-unity-btn"
         :disabled="isExporting"
-        @click="exportForUnity"
+        @click="() => exportForUnity()"
         title="Export for Unity (Ctrl+E)"
       >
         {{ isExporting ? '⏳ Exporting…' : '📦 Export for Unity' }}
@@ -52,286 +52,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { isSmartDeviceFurniture } from '@/utils/deviceDetection'
+import { onMounted, onUnmounted } from 'vue'
+import { useUnityExport } from '@/composables/useUnityExport'
+import { useAiStore } from '@/stores/aiStore'
 
-interface ConfirmState {
-  title: string
-  message: string
-  confirmLabel: string
-  cancelLabel: string
-  resolve: (confirmed: boolean) => void
-}
-
-const isExporting = ref(false)
-const loadingMessage = ref('')
-const confirmDialog = ref<ConfirmState | null>(null)
-
-function askConfirm(opts: {
-  title: string
-  message: string
-  confirmLabel?: string
-  cancelLabel?: string
-}): Promise<boolean> {
-  return new Promise((resolve) => {
-    confirmDialog.value = {
-      title: opts.title,
-      message: opts.message,
-      confirmLabel: opts.confirmLabel ?? 'Continue',
-      cancelLabel: opts.cancelLabel ?? 'Cancel',
-      resolve,
-    }
-  })
-}
-
-function resolveConfirm(confirmed: boolean) {
-  const active = confirmDialog.value
-  confirmDialog.value = null
-  active?.resolve(confirmed)
-}
-
-function collectFurniture(furnitureList: any[], out: any[] = []): any[] {
-  if (!furnitureList) return out
-  for (let i = 0; i < furnitureList.length; i++) {
-    const piece = furnitureList[i]
-    if (!piece) continue
-    if (typeof piece.getFurniture === 'function') {
-      const children = piece.getFurniture()
-      if (children && children.length > 0) {
-        collectFurniture(children, out)
-        continue
-      }
-    }
-    out.push(piece)
-  }
-  return out
-}
-
-function countHADevices(home: any): number {
-  let count = 0
-  const UnityExportUtilities = (window as any).UnityExportUtilities
-  if (home && typeof home.getFurniture === 'function') {
-    const furniture = collectFurniture(home.getFurniture())
-    for (let i = 0; i < furniture.length; i++) {
-      const piece = furniture[i]
-      const catalogId = UnityExportUtilities?.resolveCatalogId
-        ? UnityExportUtilities.resolveCatalogId(piece)
-        : (piece.getCatalogId ? piece.getCatalogId() : '')
-      const matchedByExporter =
-        UnityExportUtilities && UnityExportUtilities.isIoTDevice(catalogId, piece)
-      if (matchedByExporter || isSmartDeviceFurniture(piece)) {
-        count++
-      }
-    }
-  }
-  return count
-}
-
-function getActiveHome(app: any): any | null {
-  const homes = app?.getHomes?.()
-  if (!homes || homes.length === 0) return null
-  return homes[homes.length - 1] ?? homes[0] ?? null
-}
-
-function normalizeHomeName(rawName: unknown): string {
-  if (typeof rawName !== 'string') return 'smart-home'
-  const cleaned = rawName.trim().replace(/\.sh3x$/i, '').replace(/[/\\]+/g, '_')
-  return cleaned.length > 0 ? cleaned : 'smart-home'
-}
-
-function isUnsavedHome(app: any, rawName: unknown): boolean {
-  if (typeof rawName !== 'string' || rawName.trim().length === 0) return true
-  const defaultName = app?.configuration?.defaultHomeName
-  return Boolean(defaultName && rawName === defaultName)
-}
-
-function showNotification(message: string, type: 'success' | 'warning' | 'error' | 'info') {
-  console.log('[' + type + '] ' + message)
-  const toast = document.createElement('div')
-  toast.className = 'ha-toast ha-toast--' + type
-  toast.textContent = message
-  toast.title = 'Click to dismiss'
-  toast.addEventListener('click', () => {
-    if (toast.parentNode) toast.parentNode.removeChild(toast)
-  })
-  document.body.appendChild(toast)
-  const durationMs = type === 'error' ? 9000 : 5000
-  setTimeout(() => {
-    if (toast.parentNode) toast.parentNode.removeChild(toast)
-  }, durationMs)
-}
-
-function showError(message: string) {
-  console.error('❌ Export error:', message)
-  showNotification('❌ ' + message, 'error')
-}
-
-async function exportForUnity() {
-  if (isExporting.value || confirmDialog.value) return
-
-  console.log('📤 Starting Unity export to server...')
-  const app = (window as any).application
-  const UnityExportUtilities = (window as any).UnityExportUtilities
-
-  if (!app) {
-    showError('Application not ready yet. Please wait a moment and try again.')
-    return
-  }
-  if (typeof UnityExportUtilities === 'undefined') {
-    showError('Unity export utilities not loaded. Please refresh the page.')
-    return
-  }
-
-  try {
-    const home = getActiveHome(app)
-    if (!home) {
-      showError('No home loaded yet. Please wait for the editor to finish loading or open a home.')
-      return
-    }
-
-    const rawHomeName = home.getName ? home.getName() : null
-    if (isUnsavedHome(app, rawHomeName)) {
-      const proceedUnsaved = await askConfirm({
-        title: 'Home Not Saved Yet',
-        message:
-          'This floor plan has not been saved yet, so its exported files will not appear in the 3D Visualizer tab until you save the home first. Do you want to export anyway?',
-        cancelLabel: 'Cancel (Save First)',
-        confirmLabel: 'Export Anyway',
-      })
-      if (!proceedUnsaved) return
-    }
-
-    const safeHomeName = normalizeHomeName(rawHomeName)
-    const deviceCount = countHADevices(home)
-
-    if (deviceCount === 0) {
-      const proceedNoDevices = await askConfirm({
-        title: 'No Smart Devices Found',
-        message:
-          'No smart devices were found in the floor plan. Add smart devices from the Smart Sensors, Smart Lights, Smart Switches, or Smart Thermostats catalog categories before exporting, or continue to export geometry only.',
-        cancelLabel: 'Cancel',
-        confirmLabel: 'Export Anyway',
-      })
-      if (!proceedNoDevices) return
-    }
-
-    isExporting.value = true
-    loadingMessage.value = 'Exporting for Unity: 3D model + device data → saving to server...'
-
-    const result = await UnityExportUtilities.exportForUnity(
-      home,
-      (window as any).homeComponent3D || null,
-      safeHomeName,
-      { download: false },
-    )
-
-    const files: { name: string; blob: Blob }[] = Array.isArray(result?.files) ? result.files : []
-
-    if (files.length === 0) {
-      showNotification('⚠️ Nothing exported — OBJExporter may not be loaded yet.', 'warning')
-      return
-    }
-
-    loadingMessage.value = `Uploading ${files.length} file(s) to server...`
-
-    const succeeded: string[] = []
-    const failed: string[] = []
-
-    for (const { name, blob } of files) {
-      try {
-        const resp = await fetch(`writeData.php?path=${encodeURIComponent(name)}`, {
-          method: 'POST',
-          body: blob,
-          credentials: 'same-origin',
-        })
-        if (resp.ok) {
-          succeeded.push(`✓ ${name}`)
-        } else {
-          let detail = `HTTP ${resp.status}`
-          try {
-            const text = (await resp.text()).trim()
-            if (text) detail += `: ${text.slice(0, 120)}`
-          } catch { /* ignore */ }
-          failed.push(`✗ ${name} (${detail})`)
-        }
-      } catch (uploadErr: any) {
-        failed.push(`✗ ${name} (${uploadErr?.message || 'network error'})`)
-      }
-    }
-
-    const devCount = result?.devices ?? '?'
-    if (failed.length === files.length) {
-      showError(`Unity export upload failed: ${failed.join(', ')}`)
-    } else if (failed.length > 0) {
-      showNotification(
-        `⚠️ Partial export — Saved: ${succeeded.join(', ')} · Failed: ${failed.join(', ')}`,
-        'warning',
-      )
-      window.dispatchEvent(new CustomEvent('ha-home-exported', { detail: { homeId: safeHomeName } }))
-    } else {
-      showNotification(
-        `✅ Exported for Unity — ${succeeded.join(', ')} · ${devCount} device(s)`,
-        'success',
-      )
-      window.dispatchEvent(new CustomEvent('ha-home-exported', { detail: { homeId: safeHomeName } }))
-    }
-    console.log('✅ Unity export complete. Saved:', succeeded, 'Failed:', failed)
-  } catch (e: any) {
-    showError('Unity export failed: ' + (e?.message || String(e)))
-    console.error('❌ Unity export error:', e)
-  } finally {
-    isExporting.value = false
-    loadingMessage.value = ''
-  }
-}
-
-async function exportToOBJ() {
-  if (isExporting.value || confirmDialog.value) return
-
-  console.log('📦 Starting OBJ export...')
-  const app = (window as any).application
-  const OBJExporter = (window as any).OBJExporter || (globalThis as any).OBJExporter
-
-  if (!app) {
-    showError('Application not ready yet. Please wait a moment and try again.')
-    return
-  }
-  if (typeof OBJExporter !== 'function') {
-    showError('OBJExporter not loaded. Please refresh the page.')
-    return
-  }
-
-  try {
-    const home = getActiveHome(app)
-    if (!home) {
-      showError('No home loaded. Please create or open a home first.')
-      return
-    }
-
-    const rawHomeName = home.getName ? home.getName() : null
-    const safeHomeName = normalizeHomeName(rawHomeName)
-
-    isExporting.value = true
-    loadingMessage.value = 'Exporting 3D model to OBJ...'
-
-    const exporter = new OBJExporter()
-    const result = await exporter.exportToOBJ(
-      home,
-      (window as any).homeComponent3D || null,
-      safeHomeName + '.zip',
-      { download: true },
-    )
-
-    console.log('✅ OBJ export complete:', result)
-    showNotification(`Export successful! ${result.vertices} vertices, ${result.faces} faces`, 'success')
-  } catch (e: any) {
-    showError('OBJ export failed: ' + (e?.message || String(e)))
-    console.error('❌ OBJ export error:', e)
-  } finally {
-    isExporting.value = false
-    loadingMessage.value = ''
-  }
-}
+const aiStore = useAiStore()
+const {
+  isExporting,
+  loadingMessage,
+  confirmDialog,
+  resolveConfirm,
+  exportForUnity,
+  exportToOBJ,
+} = useUnityExport()
 
 function onKeyDown(e: KeyboardEvent) {
   if (confirmDialog.value) {
@@ -491,6 +224,11 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   pointer-events: all;
+  transition: right 0.2s ease;
+}
+
+#ha-export-buttons.ha-export-buttons--shifted {
+  right: 400px;
 }
 
 #ha-export-unity-btn {

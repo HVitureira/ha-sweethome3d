@@ -1,0 +1,366 @@
+/**
+ * Typed error taxonomy, model noise filtering, and Automatic-by-default
+ * model resolution helpers for the AI Authoring Assistant UI.
+ */
+
+export type AiErrorCode =
+  | 'NOT_CONFIGURED'
+  | 'AUTH_INVALID'
+  | 'RATE_LIMITED'
+  | 'QUOTA_EXCEEDED'
+  | 'MODEL_NOT_FOUND'
+  | 'VISION_UNSUPPORTED'
+  | 'NETWORK_UNREACHABLE'
+  | 'TIMEOUT'
+  | 'STREAM_INTERRUPTED'
+  | 'SSRF_BLOCKED'
+  | 'VALIDATION_PARTIAL'
+  | 'INVALID_AI_OUTPUT'
+  | 'HA_REGISTRY_UNAVAILABLE'
+  | 'SH3D_NOT_READY'
+  | 'CANCELLED'
+
+export type AiRecoveryActionId =
+  | 'open_settings'
+  | 'use_ha_ai'
+  | 'quick_auto_layout'
+  | 'test_connection'
+  | 'retry'
+  | 'reset_model_auto'
+  | 'pick_vision_model'
+  | 'switch_to_text'
+  | 'edit_base_url'
+  | 'apply_valid_items'
+  | 'regenerate'
+  | 'continue_without_ha'
+  | 'retry_ha_sync'
+  | 'retry_apply'
+
+export interface AiRecoveryAction {
+  id: AiRecoveryActionId
+  label: string
+  primary?: boolean
+}
+
+export interface AiUiError {
+  code: AiErrorCode
+  title: string
+  message: string
+  detail?: string
+  retryable: boolean
+  retryAfterSec?: number
+  warnings?: string[]
+  rawOutput?: string
+  actions: AiRecoveryAction[]
+}
+
+export interface ModelOption {
+  id: string
+  name: string
+  vision?: boolean
+  free?: boolean
+}
+
+export interface RawBackendError {
+  code?: string
+  message?: string
+  detail?: string
+  httpStatus?: number
+  retryAfterSec?: number | null
+  apiKeySource?: 'in-app' | 'addon-options' | 'none' | string
+  provider?: string
+  warnings?: string[]
+  rawOutput?: string
+  hasHaAiTask?: boolean
+}
+
+const NOISE_MODEL_PATTERNS = [
+  'whisper',
+  'tts',
+  'embedding',
+  'embed',
+  'dall-e',
+  'moderation',
+  'realtime',
+  'transcribe',
+  'speech',
+  'rerank',
+  'bge-',
+  'audio-preview',
+  'imagen',
+  'veo-',
+  'sora',
+]
+
+/**
+ * Strip non-chat models (whisper, tts, embedding, dall-e, moderation, realtime, etc.)
+ * from provider `/models` responses so the searchable combobox stays clean.
+ */
+export function filterChatModels(models: ModelOption[]): ModelOption[] {
+  const seen = new Set<string>()
+  const out: ModelOption[] = []
+  for (const m of models) {
+    const id = (m.id ?? '').trim()
+    if (!id || seen.has(id)) continue
+    const lower = id.toLowerCase()
+    if (NOISE_MODEL_PATTERNS.some((p) => lower.includes(p))) continue
+    seen.add(id)
+    out.push({
+      id,
+      name: (m.name ?? id).trim() || id,
+      vision: Boolean(m.vision),
+      free: Boolean(m.free || lower.includes(':free')),
+    })
+  }
+  return out
+}
+
+const PROVIDER_AUTO_DEFAULTS: Record<string, string> = {
+  openrouter: 'openrouter/auto',
+  openai: 'gpt-4.1-mini',
+  anthropic: 'claude-sonnet-4-5',
+  gemini: 'gemini-2.5-flash',
+  opencode: 'claude-sonnet-4-5',
+}
+
+/**
+ * Resolve effective model display/value when Model field is blank ("Automatic by default").
+ */
+export function resolveEffectiveModel(params: {
+  provider: string
+  configuredModel?: string | null
+  availableModels?: ModelOption[]
+  aiTaskEntities?: string[]
+}): { isAutomatic: boolean; modelId: string; displayLabel: string } {
+  const explicit = (params.configuredModel ?? '').trim()
+  if (explicit) {
+    return { isAutomatic: false, modelId: explicit, displayLabel: explicit }
+  }
+
+  if (params.provider === 'home_assistant') {
+    const firstTask = params.aiTaskEntities?.[0] ?? ''
+    return {
+      isAutomatic: true,
+      modelId: firstTask,
+      displayLabel: firstTask ? `Automatic (${firstTask})` : 'Automatic (first ai_task.* entity)',
+    }
+  }
+
+  const presetDefault = PROVIDER_AUTO_DEFAULTS[params.provider]
+  if (presetDefault) {
+    return {
+      isAutomatic: true,
+      modelId: presetDefault,
+      displayLabel: `Automatic (${presetDefault})`,
+    }
+  }
+
+  const firstInstalled = params.availableModels?.[0]?.id ?? ''
+  return {
+    isAutomatic: true,
+    modelId: firstInstalled,
+    displayLabel: firstInstalled ? `Automatic (${firstInstalled})` : 'Automatic (first available model)',
+  }
+}
+
+/**
+ * Map any backend/client error payload into a typed, actionable AiUiError.
+ */
+export function mapToAiUiError(raw: RawBackendError): AiUiError {
+  const code = (raw.code ?? 'NETWORK_UNREACHABLE') as AiErrorCode
+  const detail = raw.detail || raw.message
+  const retryAfterSec =
+    typeof raw.retryAfterSec === 'number' && raw.retryAfterSec > 0
+      ? Math.round(raw.retryAfterSec)
+      : undefined
+
+  switch (code) {
+    case 'NOT_CONFIGURED': {
+      const actions: AiRecoveryAction[] = [
+        { id: 'open_settings', label: 'Open AI Settings', primary: true },
+      ]
+      if (raw.hasHaAiTask) {
+        actions.push({ id: 'use_ha_ai', label: 'Use Home Assistant AI' })
+      }
+      actions.push({ id: 'quick_auto_layout', label: 'Quick Auto-Layout (No AI)' })
+      return {
+        code,
+        title: 'AI Provider Not Configured',
+        message: 'Choose an AI provider in Settings (or use Quick Auto-Layout without any API key).',
+        detail,
+        retryable: false,
+        actions,
+      }
+    }
+
+    case 'AUTH_INVALID': {
+      const sourceText =
+        raw.apiKeySource === 'addon-options'
+          ? 'Add-on Configuration'
+          : raw.apiKeySource === 'in-app'
+            ? 'In-App Settings'
+            : 'your AI Settings'
+      return {
+        code,
+        title: 'API Key Rejected',
+        message: `Your provider rejected the API key from ${sourceText}. Verify the key or switch providers.`,
+        detail,
+        retryable: false,
+        actions: [
+          { id: 'open_settings', label: 'Open AI Settings', primary: true },
+          { id: 'test_connection', label: 'Test Connection' },
+        ],
+      }
+    }
+
+    case 'RATE_LIMITED':
+      return {
+        code,
+        title: 'Provider Rate Limit Reached',
+        message: retryAfterSec
+          ? `Too many requests right now. You can retry automatically in ${retryAfterSec}s or pick another model.`
+          : 'Too many requests right now. Wait a moment and retry, or switch to another model.',
+        detail,
+        retryable: true,
+        retryAfterSec: retryAfterSec ?? 15,
+        actions: [
+          { id: 'retry', label: 'Retry', primary: true },
+          { id: 'open_settings', label: 'Switch Model in Settings' },
+        ],
+      }
+
+    case 'QUOTA_EXCEEDED':
+      return {
+        code,
+        title: 'Provider Quota Exceeded',
+        message: 'Your AI provider reported exhausted billing credits or quota. Top up credits or choose a different provider/model.',
+        detail,
+        retryable: false,
+        actions: [
+          { id: 'open_settings', label: 'Switch Model in Settings', primary: true },
+        ],
+      }
+
+    case 'MODEL_NOT_FOUND':
+      return {
+        code,
+        title: 'Model Not Found',
+        message: 'The selected model ID was not found or was retired by the provider. Resetting to Automatic lets the provider choose a working default.',
+        detail,
+        retryable: true,
+        actions: [
+          { id: 'reset_model_auto', label: 'Reset Model to Automatic', primary: true },
+          { id: 'open_settings', label: 'Open AI Settings' },
+        ],
+      }
+
+    case 'VISION_UNSUPPORTED':
+      return {
+        code,
+        title: 'Model Does Not Support Images',
+        message: 'Your active model cannot inspect floor-plan images or room photos. Pick a vision-capable model or describe your home in text.',
+        detail,
+        retryable: false,
+        actions: [
+          { id: 'pick_vision_model', label: 'Pick Vision Model', primary: true },
+          { id: 'switch_to_text', label: 'Switch to Text Description' },
+        ],
+      }
+
+    case 'SSRF_BLOCKED':
+      return {
+        code,
+        title: 'Custom Endpoint Blocked for Security',
+        message: 'That Base URL points to a protected internal address (such as Home Assistant Supervisor or cloud metadata) and was blocked.',
+        detail,
+        retryable: false,
+        actions: [{ id: 'edit_base_url', label: 'Edit Base URL', primary: true }],
+      }
+
+    case 'VALIDATION_PARTIAL':
+      return {
+        code,
+        title: 'Layout Validated With Minor Fixes',
+        message: 'Most of the generated home is valid, while a few invalid or unknown items were automatically stripped for safety.',
+        detail,
+        retryable: true,
+        warnings: raw.warnings ?? [],
+        actions: [
+          { id: 'apply_valid_items', label: 'Apply Valid Items', primary: true },
+          { id: 'regenerate', label: 'Regenerate' },
+        ],
+      }
+
+    case 'INVALID_AI_OUTPUT':
+      return {
+        code,
+        title: 'Could Not Parse AI Output',
+        message: 'The AI response did not match the floor-plan format even after automatic repair attempts. Your prompt and image have been preserved.',
+        detail,
+        retryable: true,
+        rawOutput: raw.rawOutput,
+        actions: [
+          { id: 'retry', label: 'Retry', primary: true },
+          { id: 'open_settings', label: 'Switch Model in Settings' },
+        ],
+      }
+
+    case 'HA_REGISTRY_UNAVAILABLE':
+      return {
+        code,
+        title: 'Home Assistant Registry Unavailable',
+        message: 'Could not load HA Areas and Devices right now. You can continue authoring geometry offline without HA bindings or retry sync.',
+        detail,
+        retryable: true,
+        actions: [
+          { id: 'continue_without_ha', label: 'Continue Without HA Devices', primary: true },
+          { id: 'retry_ha_sync', label: 'Retry HA Sync' },
+        ],
+      }
+
+    case 'SH3D_NOT_READY':
+      return {
+        code,
+        title: 'SweetHome3D Editor Still Loading',
+        message: 'The floor-plan canvas is still initializing. Wait a second and retry Apply.',
+        detail,
+        retryable: true,
+        actions: [{ id: 'retry_apply', label: 'Retry Apply', primary: true }],
+      }
+
+    case 'CANCELLED':
+      return {
+        code,
+        title: 'Request Cancelled',
+        message: 'Generation was stopped. Your prompt and uploaded image are still here whenever you want to try again.',
+        retryable: true,
+        actions: [{ id: 'retry', label: 'Run Again', primary: true }],
+      }
+
+    case 'TIMEOUT':
+    case 'STREAM_INTERRUPTED':
+    case 'NETWORK_UNREACHABLE':
+    default: {
+      const isOllama = raw.provider === 'ollama'
+      const tip = isOllama
+        ? ' For local Ollama over LAN, ensure Ollama is running with OLLAMA_HOST=0.0.0.0 and reachable from Home Assistant.'
+        : ''
+      return {
+        code: code === 'TIMEOUT' || code === 'STREAM_INTERRUPTED' ? code : 'NETWORK_UNREACHABLE',
+        title:
+          code === 'TIMEOUT'
+            ? 'AI Provider Timed Out'
+            : code === 'STREAM_INTERRUPTED'
+              ? 'Response Stream Interrupted'
+              : 'Could Not Reach AI Provider',
+        message: `The request did not complete.${tip} Your prompt and uploaded image have been preserved.`,
+        detail,
+        retryable: true,
+        actions: [
+          { id: 'retry', label: 'Retry', primary: true },
+          { id: 'open_settings', label: 'Open AI Settings' },
+        ],
+      }
+    }
+  }
+}

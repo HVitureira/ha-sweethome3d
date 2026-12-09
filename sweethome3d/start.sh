@@ -22,6 +22,11 @@ echo "Running in standalone mode - starting services manually..."
 mkdir -p /var/log/nginx
 mkdir -p /var/log/php
 mkdir -p /var/www/html/data
+mkdir -p /var/www/html/data/.snapshots
+mkdir -p /data/llm
+chown nginx:nginx /data/llm /var/www/html/data/.snapshots 2>/dev/null || true
+chmod 700 /data/llm 2>/dev/null || true
+chmod 755 /var/www/html/data/.snapshots 2>/dev/null || true
 
 # Generate ha-config.json from OPTIONS_JSON for frontend/Unity config
 # (In HA addon mode, 00-sweethome3d.sh handles this via bashio)

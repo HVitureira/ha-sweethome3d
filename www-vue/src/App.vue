@@ -13,6 +13,9 @@
   <FurnitureDialogEnhancer />
 
   <ExportButtons v-if="route.path === '/'" />
+
+  <AiOnboardingWizard v-if="route.path === '/'" />
+  <AiCoEditorDrawer v-if="route.path === '/'" />
 </template>
 
 <script setup lang="ts">
@@ -22,6 +25,8 @@ import TabBar from './components/layout/TabBar.vue'
 import UnityView from './views/UnityView.vue'
 import FurnitureDialogEnhancer from './components/dialogs/FurnitureDialogEnhancer.vue'
 import ExportButtons from './components/ExportButtons.vue'
+import AiOnboardingWizard from './components/ai/AiOnboardingWizard.vue'
+import AiCoEditorDrawer from './components/ai/AiCoEditorDrawer.vue'
 const route = useRoute()
 
 // Toggle SweetHome3D pane visibility based on active tab.

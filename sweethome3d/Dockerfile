@@ -20,6 +20,8 @@ RUN apk add --no-cache \
     php82-fileinfo \
     php82-openssl \
     php82-curl \
+    php82-dom \
+    php82-xml \
     curl \
     bash && \
     # Optimize for ARM architectures
@@ -68,7 +70,7 @@ LABEL \
     org.opencontainers.image.source="https://github.com/HVitureira/ha-sweethome3d" \
     org.opencontainers.image.licenses="GPL-2.0"
 
-EXPOSE 8099
+EXPOSE 8099 8100
 
 # When running locally (like with docker-compose), use start.sh
 # When running as HA addon, the BUILD_FROM will have s6-overlay and this CMD will be overridden

@@ -1,0 +1,377 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import type { AiUiError, ModelOption } from '@/ai/errors'
+import type { HaTopology } from '@/ai/haMatcher'
+import type { HomePatch, HomeSpec } from '@/ai/homeSpec'
+import {
+  AiClientError,
+  fetchHaTopology,
+  fetchLlmConfig,
+  fetchProviderModels,
+  listHomeSnapshots,
+  type HomeSnapshotEntry,
+  type PublicLlmConfig,
+} from '@/ai/llmService'
+import type { PreprocessedImage } from '@/ai/multimodal'
+
+export interface AiChatTurn {
+  id: string
+  timestamp: string
+  role: 'user' | 'assistant'
+  text: string
+  patch?: HomePatch | null
+  applied?: boolean
+  warnings?: string[]
+}
+
+export interface UndoHistoryEntry {
+  id: string
+  label: string
+  timestamp: string
+  undo: () => void
+}
+
+const IDB_NAME = 'hasweethome3d-ai-history'
+const IDB_STORE = 'turns'
+
+function openHistoryDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'id' })
+        }
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function persistTurnToIdb(turn: AiChatTurn): Promise<void> {
+  const db = await openHistoryDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(IDB_STORE, 'readwrite')
+    tx.objectStore(IDB_STORE).put(JSON.parse(JSON.stringify(turn)))
+  } catch {
+    // ignore IndexedDB quota errors
+  } finally {
+    db.close()
+  }
+}
+
+async function loadTurnsFromIdb(): Promise<AiChatTurn[]> {
+  const db = await openHistoryDb()
+  if (!db) return []
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).getAll()
+      req.onsuccess = () => {
+        const items = (Array.isArray(req.result) ? req.result : []) as AiChatTurn[]
+        items.sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+        resolve(items.slice(-40))
+      }
+      req.onerror = () => resolve([])
+      tx.oncomplete = () => db.close()
+    } catch {
+      db.close()
+      resolve([])
+    }
+  })
+}
+
+async function clearTurnsInIdb(): Promise<void> {
+  const db = await openHistoryDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(IDB_STORE, 'readwrite')
+    tx.objectStore(IDB_STORE).clear()
+  } catch {
+    // ignore
+  } finally {
+    db.close()
+  }
+}
+
+export const useAiStore = defineStore('ai', () => {
+  // Provider & HA registry state
+  const config = ref<PublicLlmConfig | null>(null)
+  const configLoading = ref(false)
+  const availableModels = ref<ModelOption[]>([])
+  const modelsLoading = ref(false)
+
+  const topology = ref<HaTopology | null>(null)
+  const topologyLoading = ref(false)
+  const topologyError = ref<AiUiError | null>(null)
+
+  // UI surface visibility (drawerOpen is observed by ExportButtons.vue to avoid overlap)
+  const wizardOpen = ref(false)
+  const drawerOpen = ref(false)
+
+  // Staged progress, elapsed timer, slow-model cue & AbortController
+  const busy = ref(false)
+  const stageSteps = ref<string[]>([])
+  const activeStepIndex = ref(0)
+  const stageLabel = ref('')
+  const elapsedSec = ref(0)
+  const showSlowCue = ref(false)
+  const lastError = ref<AiUiError | null>(null)
+
+  let abortCtrl: AbortController | null = null
+  let timerHandle: ReturnType<typeof setInterval> | null = null
+  let lastDeltaAt = 0
+
+  // Preserved user inputs (never lost on error or cancel)
+  const preservedPrompt = ref('')
+  const preservedScaleAnchor = ref('')
+  const preservedImage = ref<PreprocessedImage | null>(null)
+  const preservedImageMode = ref<'floorplan' | 'room_photo'>('floorplan')
+
+  // Preview, diff & history state
+  const previewSpec = ref<HomeSpec | null>(null)
+  const previewPatch = ref<HomePatch | null>(null)
+  const previewWarnings = ref<string[]>([])
+  const isPartialPreview = ref(false)
+  const turns = ref<AiChatTurn[]>([])
+  const turnsLoaded = ref(false)
+  const undoStack = ref<UndoHistoryEntry[]>([])
+  const snapshots = ref<HomeSnapshotEntry[]>([])
+
+  const hasHaAiTask = computed(() => (topology.value?.aiTasks?.length ?? 0) > 0)
+  const isConfigured = computed(() => Boolean(config.value?.configured))
+  const canUndo = computed(() => undoStack.value.length > 0)
+
+  async function refreshConfig(): Promise<PublicLlmConfig | null> {
+    configLoading.value = true
+    try {
+      config.value = await fetchLlmConfig()
+      return config.value
+    } catch {
+      return null
+    } finally {
+      configLoading.value = false
+    }
+  }
+
+  async function refreshModels(draft?: Record<string, unknown>): Promise<ModelOption[]> {
+    modelsLoading.value = true
+    try {
+      availableModels.value = await fetchProviderModels(draft)
+      return availableModels.value
+    } catch {
+      return availableModels.value
+    } finally {
+      modelsLoading.value = false
+    }
+  }
+
+  async function refreshTopology(): Promise<HaTopology | null> {
+    topologyLoading.value = true
+    topologyError.value = null
+    try {
+      topology.value = await fetchHaTopology()
+      return topology.value
+    } catch (err) {
+      if (err instanceof AiClientError) {
+        topologyError.value = err.uiError
+      }
+      return null
+    } finally {
+      topologyLoading.value = false
+    }
+  }
+
+  async function refreshSnapshots(homeId: string): Promise<void> {
+    try {
+      snapshots.value = await listHomeSnapshots(homeId)
+    } catch {
+      snapshots.value = []
+    }
+  }
+
+  function startOperation(steps: string[], initialLabel?: string): AbortSignal {
+    stopOperation()
+    lastError.value = null
+    busy.value = true
+    stageSteps.value = steps
+    activeStepIndex.value = 0
+    stageLabel.value = initialLabel ?? steps[0] ?? 'Working…'
+    elapsedSec.value = 0
+    showSlowCue.value = false
+    lastDeltaAt = Date.now()
+    abortCtrl = new AbortController()
+
+    const startedAt = Date.now()
+    timerHandle = setInterval(() => {
+      elapsedSec.value = Math.floor((Date.now() - startedAt) / 1000)
+      if (Date.now() - lastDeltaAt >= 12000) {
+        showSlowCue.value = true
+      }
+    }, 500)
+
+    return abortCtrl.signal
+  }
+
+  function advanceStage(stepIndex: number, label?: string): void {
+    activeStepIndex.value = Math.max(0, Math.min(stepIndex, Math.max(0, stageSteps.value.length - 1)))
+    if (label) {
+      stageLabel.value = label
+    } else if (stageSteps.value[activeStepIndex.value]) {
+      stageLabel.value = stageSteps.value[activeStepIndex.value]
+    }
+  }
+
+  function noteTokenDelta(): void {
+    lastDeltaAt = Date.now()
+    showSlowCue.value = false
+  }
+
+  function stopOperation(): void {
+    busy.value = false
+    showSlowCue.value = false
+    if (timerHandle !== null) {
+      clearInterval(timerHandle)
+      timerHandle = null
+    }
+    abortCtrl = null
+  }
+
+  function cancelActiveRequest(): void {
+    if (abortCtrl) {
+      abortCtrl.abort()
+    }
+    stopOperation()
+  }
+
+  function openWizard(): void {
+    drawerOpen.value = false
+    wizardOpen.value = true
+  }
+
+  function closeWizard(): void {
+    wizardOpen.value = false
+  }
+
+  function toggleDrawer(): void {
+    if (wizardOpen.value) wizardOpen.value = false
+    drawerOpen.value = !drawerOpen.value
+  }
+
+  function openAssistantSmart(): void {
+    // Open Wizard if the active home is empty; otherwise toggle Co-Editing Drawer
+    const homes = window.application?.getHomes?.()
+    const home = homes && homes.length > 0 ? homes[homes.length - 1] : null
+    const wallCount = home?.getWalls?.()?.length ?? 0
+    const roomCount = home?.getRooms?.()?.length ?? 0
+    const furnCount = home?.getFurniture?.()?.length ?? 0
+    if (wallCount === 0 && roomCount === 0 && furnCount === 0) {
+      openWizard()
+    } else {
+      toggleDrawer()
+    }
+  }
+
+  async function ensureTurnsLoaded(): Promise<void> {
+    if (turnsLoaded.value) return
+    turnsLoaded.value = true
+    turns.value = await loadTurnsFromIdb()
+  }
+
+  async function appendTurn(turn: Omit<AiChatTurn, 'id' | 'timestamp'>): Promise<AiChatTurn> {
+    const full: AiChatTurn = {
+      ...turn,
+      id: `turn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+    }
+    turns.value.push(full)
+    if (turns.value.length > 40) {
+      turns.value = turns.value.slice(-40)
+    }
+    await persistTurnToIdb(full)
+    return full
+  }
+
+  async function clearHistory(): Promise<void> {
+    turns.value = []
+    await clearTurnsInIdb()
+  }
+
+  function pushUndo(label: string, undoFn: () => void): void {
+    undoStack.value.push({
+      id: `undo_${Date.now()}`,
+      label,
+      timestamp: new Date().toISOString(),
+      undo: undoFn,
+    })
+    if (undoStack.value.length > 15) {
+      undoStack.value.shift()
+    }
+  }
+
+  function undoLastApply(): UndoHistoryEntry | null {
+    const entry = undoStack.value.pop() ?? null
+    if (entry) {
+      entry.undo()
+    }
+    return entry
+  }
+
+  return {
+    config,
+    configLoading,
+    availableModels,
+    modelsLoading,
+    topology,
+    topologyLoading,
+    topologyError,
+    wizardOpen,
+    drawerOpen,
+    busy,
+    stageSteps,
+    activeStepIndex,
+    stageLabel,
+    elapsedSec,
+    showSlowCue,
+    lastError,
+    preservedPrompt,
+    preservedScaleAnchor,
+    preservedImage,
+    preservedImageMode,
+    previewSpec,
+    previewPatch,
+    previewWarnings,
+    isPartialPreview,
+    turns,
+    turnsLoaded,
+    undoStack,
+    snapshots,
+    hasHaAiTask,
+    isConfigured,
+    canUndo,
+    refreshConfig,
+    refreshModels,
+    refreshTopology,
+    refreshSnapshots,
+    startOperation,
+    advanceStage,
+    noteTokenDelta,
+    stopOperation,
+    cancelActiveRequest,
+    openWizard,
+    closeWizard,
+    toggleDrawer,
+    openAssistantSmart,
+    ensureTurnsLoaded,
+    appendTurn,
+    clearHistory,
+    pushUndo,
+    undoLastApply,
+  }
+})
