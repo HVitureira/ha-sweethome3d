@@ -75,11 +75,21 @@ export function classifyUpstreamHttpError(
       if (err && typeof err === 'object') {
         if (typeof err.message === 'string' && err.message.trim()) detail = err.message.trim()
         if (typeof err.type === 'string' && err.type.trim()) errType = err.type.trim()
-        if (typeof err.code === 'string' && err.code.trim()) errCode = err.code.trim()
+        if ((typeof err.code === 'string' || typeof err.code === 'number') && String(err.code).trim()) errCode = String(err.code).trim()
       } else if (typeof err === 'string' && err.trim()) {
         detail = err.trim()
-      } else if (typeof decoded.message === 'string' && decoded.message.trim()) {
+      }
+      if (!detail && typeof decoded.message === 'string' && decoded.message.trim()) {
         detail = decoded.message.trim()
+      }
+      if (!detail && typeof decoded.detail === 'string' && decoded.detail.trim()) {
+        detail = decoded.detail.trim()
+      }
+      if (!errType && typeof decoded.type === 'string' && decoded.type.trim()) {
+        errType = decoded.type.trim()
+      }
+      if (!errCode && (typeof decoded.code === 'string' || typeof decoded.code === 'number') && String(decoded.code).trim()) {
+        errCode = String(decoded.code).trim()
       }
     }
   } catch {
@@ -153,6 +163,15 @@ function readBody(req: IncomingMessage): Promise<string> {
 
 export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
   const devCfgPath = path.join(repoRoot, '.llm-dev-config.json')
+
+  function readInAppFile(): DevLlmStored | null {
+    if (!fs.existsSync(devCfgPath)) return null
+    try {
+      return JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
+    } catch {
+      return null
+    }
+  }
 
   function resolveStoredKey(
     provider: string,
@@ -437,7 +456,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         if (fs.existsSync(devCfgPath)) {
           const cur = JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
           delete cur.apiKey
-          if (cur.keys && cur.provider) delete cur.keys[cur.provider]
+          if (cur.keys && cur.provider) {
+            for (const cand of getKeyLookupProviders(cur.provider)) {
+              delete cur.keys[cand]
+            }
+          }
           fs.writeFileSync(devCfgPath, JSON.stringify(cur, null, 2))
         }
         res.end(JSON.stringify({ ok: true, config: toPublicConfig(loadEffective()) }))
@@ -454,6 +477,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         if (action === 'save') {
           const prev = loadEffective()
           const nextProv = String(body.provider || 'none')
+          const sameProv = nextProv === prev.provider
           const keys: Record<string, string> = { ...(prev.keys ?? {}) }
           if (!prev.keys && prev.apiKey && prev.apiKeySource === 'in-app' && prev.provider !== 'none') {
             keys[prev.provider] = prev.apiKey
@@ -464,9 +488,9 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           const nextCfg: DevLlmStored = {
             provider: nextProv,
             keys,
-            model: typeof body.model === 'string' ? body.model.trim() : prev.model,
-            editorModel: typeof body.editorModel === 'string' ? body.editorModel.trim() : prev.editorModel,
-            baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : prev.baseUrl,
+            model: typeof body.model === 'string' ? body.model.trim() : sameProv ? prev.model : '',
+            editorModel: typeof body.editorModel === 'string' ? body.editorModel.trim() : sameProv ? prev.editorModel : '',
+            baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : sameProv ? prev.baseUrl : '',
             anonymizeLabels: body.anonymizeLabels !== undefined ? Boolean(body.anonymizeLabels) : prev.anonymizeLabels,
           }
           fs.writeFileSync(devCfgPath, JSON.stringify(nextCfg, null, 2))
@@ -479,10 +503,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         }
 
         const savedEff = loadEffective()
+        const rawInApp = readInAppFile()
         const draft = (body.draft || {}) as Record<string, any>
         const effProvider = draft.provider || savedEff.provider
         const envBase = { provider: process.env.LLM_PROVIDER || 'none', apiKey: process.env.LLM_API_KEY || '' }
-        const inheritedKey = resolveStoredKey(effProvider, savedEff, envBase)
+        const inheritedKey = resolveStoredKey(effProvider, rawInApp, envBase)
         const draftKey = typeof draft.apiKey === 'string' && draft.apiKey.trim() ? draft.apiKey.trim() : ''
         const eff = {
           ...savedEff,
@@ -616,18 +641,48 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           } else if (eff.apiKey) {
             listHeaders.Authorization = `Bearer ${eff.apiKey}`
           }
-          try {
-            const mResp = await fetch(`${baseUrl}/models`, { headers: listHeaders })
-            if (mResp.ok) {
-              const mJson = (await mResp.json()) as Record<string, any>
-              const rawList = (mJson.data || mJson.models || []) as Array<Record<string, any>>
-              const chatModels = rawList
-                .map((m) => ({ id: String(m.id || m.name || '') }))
-                .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
-              model = pickAutoModel(eff.provider, chatModels)
+          if (eff.provider === 'ollama') {
+            try {
+              const tagsResp = await fetch(`${baseUrl.replace(/\/v1$/, '')}/api/tags`)
+              if (tagsResp.ok) {
+                const tagsJson = (await tagsResp.json()) as Record<string, any>
+                const ollamaModels = ((tagsJson.models || []) as Array<Record<string, any>>)
+                  .map((m) => ({ id: String(m.name || '') }))
+                  .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+                model = pickAutoModel(eff.provider, ollamaModels)
+              }
+            } catch {
+              // fall through to /models
             }
-          } catch {
-            // fall through to provider fallback
+          }
+          if (!model) {
+            try {
+              const mResp = await fetch(`${baseUrl}/models`, { headers: listHeaders })
+              if (mResp.ok) {
+                const mJson = (await mResp.json()) as Record<string, any>
+                const rawList = (mJson.data || mJson.models || []) as Array<Record<string, any>>
+                const chatModels = rawList
+                  .map((m) => ({ id: String(m.id || m.name || '') }))
+                  .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+                model = pickAutoModel(eff.provider, chatModels)
+              } else {
+                const errText = await mResp.text()
+                const classified = classifyUpstreamHttpError(mResp.status, errText, mResp.headers.get('retry-after'))
+                // Propagate auth/quota/rate-limit errors immediately instead of hiding them behind MODEL_NOT_FOUND
+                if (
+                  classified.code === 'AUTH_INVALID' ||
+                  classified.code === 'QUOTA_EXCEEDED' ||
+                  classified.code === 'RATE_LIMITED' ||
+                  (mResp.status !== 404 && !pickAutoModel(eff.provider, []))
+                ) {
+                  emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+                  res.end()
+                  return
+                }
+              }
+            } catch {
+              // fall through to provider fallback
+            }
           }
           if (!model) {
             model = pickAutoModel(eff.provider, [])

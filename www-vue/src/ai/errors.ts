@@ -166,13 +166,23 @@ export function extractCleanErrorDetail(rawText?: string, maxLen = 600): { detai
         if (typeof errObj.type === 'string' && errObj.type.trim()) {
           errorType = errObj.type.trim()
         }
-        if (typeof errObj.code === 'string' && errObj.code.trim()) {
-          errorCode = errObj.code.trim()
+        if ((typeof errObj.code === 'string' || typeof errObj.code === 'number') && String(errObj.code).trim()) {
+          errorCode = String(errObj.code).trim()
         }
       } else if (typeof err === 'string' && err.trim()) {
         detail = err.trim()
-      } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      }
+      if (detail === trimmed && typeof parsed.message === 'string' && parsed.message.trim()) {
         detail = parsed.message.trim()
+      }
+      if (detail === trimmed && typeof parsed.detail === 'string' && parsed.detail.trim()) {
+        detail = parsed.detail.trim()
+      }
+      if (!errorType && typeof parsed.type === 'string' && parsed.type.trim()) {
+        errorType = parsed.type.trim()
+      }
+      if (!errorCode && (typeof parsed.code === 'string' || typeof parsed.code === 'number') && String(parsed.code).trim()) {
+        errorCode = String(parsed.code).trim()
       }
     } catch {
       // keep raw text fallback
@@ -224,13 +234,30 @@ export function resolveEffectiveModel(params: {
   }
 }
 
+const KNOWN_SPECIFIC_CODES = new Set<AiErrorCode>([
+  'NOT_CONFIGURED',
+  'AUTH_INVALID',
+  'RATE_LIMITED',
+  'QUOTA_EXCEEDED',
+  'MODEL_NOT_FOUND',
+  'VISION_UNSUPPORTED',
+  'TIMEOUT',
+  'STREAM_INTERRUPTED',
+  'SSRF_BLOCKED',
+  'VALIDATION_PARTIAL',
+  'INVALID_AI_OUTPUT',
+  'HA_REGISTRY_UNAVAILABLE',
+  'SH3D_NOT_READY',
+  'CANCELLED',
+])
+
 function resolveErrorCode(raw: RawBackendError, cleanDetail: string | undefined, extraMeta: string): AiErrorCode {
   const rawCode = raw.code as AiErrorCode | undefined
   const status = raw.httpStatus
   const lower = `${cleanDetail ?? ''} ${raw.message ?? ''} ${extraMeta}`.toLowerCase()
 
-  // Trust explicit non-generic backend codes unless we have a stronger HTTP/message reclassification for generic errors
-  if (rawCode && rawCode !== 'NETWORK_UNREACHABLE') {
+  // Trust explicit recognized backend codes unless generic/unknown (e.g. NETWORK_UNREACHABLE, BAD_REQUEST)
+  if (rawCode && KNOWN_SPECIFIC_CODES.has(rawCode)) {
     return rawCode
   }
 

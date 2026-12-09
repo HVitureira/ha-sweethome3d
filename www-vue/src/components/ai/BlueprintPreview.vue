@@ -76,9 +76,19 @@ function onPointerUp() {
   dragging.value = false
 }
 
-function roomLabelPos(points: [number, number][]): [number, number] {
-  return computeRoomLabelPosition(points)
-}
+const renderRooms = computed(() =>
+  props.spec.rooms
+    .filter((r) => r.points.length >= 3)
+    .map((r) => {
+      const [lx, ly] = computeRoomLabelPosition(r.points, props.spec.items, r.name)
+      return {
+        ...r,
+        pointsAttr: r.points.map(([x, y]) => `${x},${y}`).join(' '),
+        labelX: lx,
+        labelY: ly,
+      }
+    }),
+)
 
 function deviceColor(catalogId: string): string {
   if (catalogId.startsWith('ha_light_')) return '#f5c542'
@@ -126,17 +136,16 @@ function deviceColor(catalogId: string): string {
         />
 
         <!-- Rooms -->
-        <g v-for="room in spec.rooms" :key="room.id">
+        <g v-for="room in renderRooms" :key="room.id">
           <polygon
-            v-if="room.points.length >= 3"
-            :points="room.points.map(([x, y]) => `${x},${y}`).join(' ')"
+            :points="room.pointsAttr"
             :fill="diff.addedIds.has(room.id) ? 'rgba(34,197,94,0.22)' : diff.modifiedIds.has(room.id) ? 'rgba(245,158,11,0.2)' : 'rgba(59,130,246,0.13)'"
             :stroke="diff.addedIds.has(room.id) ? '#22c55e' : diff.modifiedIds.has(room.id) ? '#f59e0b' : '#334155'"
             stroke-width="0.04"
           />
           <text
-            :x="roomLabelPos(room.points)[0]"
-            :y="roomLabelPos(room.points)[1]"
+            :x="room.labelX"
+            :y="room.labelY"
             fill="#cbd5e1"
             font-size="0.26"
             font-family="system-ui, sans-serif"

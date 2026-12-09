@@ -133,6 +133,31 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     const extracted = extractCleanErrorDetail(JSON.stringify({ error: { message: huge } }))
     expect(extracted.detail?.length).toBe(600)
     expect(extracted.detail?.endsWith('...')).toBe(true)
+
+    // Top-level type/detail JSON payloads and unknown backend codes (e.g. BAD_REQUEST)
+    const topLevelFree = mapToAiUiError({
+      code: 'BAD_REQUEST',
+      httpStatus: 400,
+      detail: JSON.stringify({ type: 'FreeUsageLimitError', message: 'Daily cap reached' }),
+    })
+    expect(topLevelFree.code).toBe('RATE_LIMITED')
+    expect(topLevelFree.detail).toBe('Daily cap reached')
+
+    const topLevelDeprecated = mapToAiUiError({
+      code: 'BAD_REQUEST',
+      httpStatus: 400,
+      detail: JSON.stringify({ type: 'ModelDeprecated', message: 'Use a newer model' }),
+    })
+    expect(topLevelDeprecated.code).toBe('MODEL_NOT_FOUND')
+    expect(topLevelDeprecated.detail).toBe('Use a newer model')
+
+    const fastApiDetail = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 400,
+      detail: JSON.stringify({ detail: 'Model does not exist' }),
+    })
+    expect(fastApiDetail.code).toBe('MODEL_NOT_FOUND')
+    expect(fastApiDetail.detail).toBe('Model does not exist')
   })
 
   it('auto-picks Qwen/GLM flash models for opencode_go and falls back to gpt-5.4-mini for opencode', () => {
@@ -181,6 +206,20 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     expect(lx).toBeLessThan(1)
     expect(ly).toBeGreaterThan(0)
     expect(ly).toBeLessThan(1)
+
+    // When a north-wall sensor sits at top-left (0.3, 0.18), label nudges below it while staying above center light
+    const [nlx, nly] = computeRoomLabelPosition(
+      rect,
+      [
+        { x: 0.3, y: 0.18 },
+        { x: 2.5, y: 2.0 },
+      ],
+      'Living Room',
+    )
+    expect(nlx).toBeGreaterThan(0)
+    expect(nlx).toBeLessThan(1)
+    expect(nly).toBeGreaterThan(0.55)
+    expect(nly).toBeLessThan(1.5)
 
     // L-shaped room missing top-left corner (0..2, 0..2) must still place label inside polygon
     const lShape: [number, number][] = [[2, 0], [5, 0], [5, 4], [0, 4], [0, 2], [2, 2]]

@@ -167,9 +167,14 @@ function pointInPolygon(px: number, py: number, pts: [number, number][]): boolea
 
 /**
  * Compute a clean top-left interior anchor point for a room label so it stays clear
- * of ceiling lights / smart devices placed near the room centroid.
+ * of ceiling lights / smart devices placed near the room centroid (and nudges below
+ * north-wall sensors if a smart device sits directly on the top-left corner).
  */
-export function computeRoomLabelPosition(points: [number, number][]): [number, number] {
+export function computeRoomLabelPosition(
+  points: [number, number][],
+  items?: Array<{ x: number; y: number }>,
+  labelText?: string,
+): [number, number] {
   if (points.length === 0) return [0, 0]
 
   let minX = Infinity
@@ -188,16 +193,44 @@ export function computeRoomLabelPosition(points: [number, number][]): [number, n
   const padX = Math.min(0.24, Math.max(0.1, w * 0.08))
   const padY = Math.min(0.24, Math.max(0.1, h * 0.08))
 
+  const estLabelW = Math.min(w * 0.85, Math.max(0.8, (labelText?.length ?? 10) * 0.145))
+  const labelH = 0.28
+
+  const collidesWithItems = (lx: number, ly: number): boolean => {
+    if (!items || items.length === 0) return false
+    for (const it of items) {
+      // Device marker circle (r ~ 0.19) + its caption underneath (y + 0.38)
+      const ix0 = it.x - 0.26
+      const ix1 = it.x + 0.26
+      const iy0 = it.y - 0.22
+      const iy1 = it.y + 0.44
+      if (lx < ix1 && lx + estLabelW > ix0 && ly < iy1 && ly + labelH > iy0) {
+        return true
+      }
+    }
+    return false
+  }
+
   const candX = minX + padX
   const candY = minY + padY
   if (points.length >= 3 && pointInPolygon(candX, candY, points)) {
+    if (!collidesWithItems(candX, candY)) {
+      return [candX, candY]
+    }
+    // Try nudging down inside the upper-left interior (below north-wall sensors, above center ceiling light)
+    for (const altY of [minY + Math.min(0.76, h * 0.26), maxY - padY - labelH]) {
+      if (altY > minY && altY < maxY && pointInPolygon(candX, altY, points) && !collidesWithItems(candX, altY)) {
+        return [candX, altY]
+      }
+    }
     return [candX, candY]
   }
 
   // Non-rectangular / L-shaped rooms where top-left bbox corner is outside the polygon:
   // scan top interior horizontal slices and anchor near the leftmost interior edge.
   if (points.length >= 3) {
-    for (const yFrac of [padY / h, 0.22, 0.4]) {
+    let firstInterior: [number, number] | null = null
+    for (const yFrac of [padY / h, 0.22, 0.4, 0.72]) {
       const scanY = minY + h * Math.min(0.85, Math.max(0.05, yFrac))
       const xs: number[] = []
       for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
@@ -211,9 +244,14 @@ export function computeRoomLabelPosition(points: [number, number][]): [number, n
       if (xs.length >= 2) {
         const segW = xs[1] - xs[0]
         const segPad = Math.min(padX, Math.max(0.06, segW * 0.12))
-        return [xs[0] + segPad, scanY]
+        const pos: [number, number] = [xs[0] + segPad, scanY]
+        if (!firstInterior) firstInterior = pos
+        if (!collidesWithItems(pos[0], pos[1])) {
+          return pos
+        }
       }
     }
+    if (firstInterior) return firstInterior
   }
 
   const cx = points.reduce((s, p) => s + p[0], 0) / points.length
@@ -250,7 +288,7 @@ export function renderBlueprintSvgString(spec: HomeSpec, patch?: HomePatch | nul
     const stroke = isAdded ? '#22c55e' : isMod ? '#f59e0b' : '#334155'
     parts.push(`<polygon points="${ptsAttr}" fill="${fill}" stroke="${stroke}" stroke-width="0.04"/>`)
 
-    const [lx, ly] = computeRoomLabelPosition(room.points)
+    const [lx, ly] = computeRoomLabelPosition(room.points, spec.items, room.name)
     parts.push(
       `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" fill="#cbd5e1" font-size="0.26" font-family="system-ui,sans-serif" text-anchor="start" dominant-baseline="hanging">${escapeXml(room.name)}</text>`,
     )

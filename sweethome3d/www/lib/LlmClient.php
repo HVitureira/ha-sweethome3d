@@ -1165,14 +1165,28 @@ class LlmClient
                 }
             } elseif (is_string($err)) {
                 $detail = trim($err);
-            } elseif (!empty($decoded['message'])) {
-                $detail = trim((string)$decoded['message']);
+            }
+            if ($detail === '' && !empty($decoded['message']) && is_string($decoded['message'])) {
+                $detail = trim($decoded['message']);
+            }
+            if ($detail === '' && !empty($decoded['detail']) && is_string($decoded['detail'])) {
+                $detail = trim($decoded['detail']);
+            }
+            if ($errType === '' && !empty($decoded['type']) && is_string($decoded['type'])) {
+                $errType = trim($decoded['type']);
+            }
+            if ($errCode === '' && !empty($decoded['code']) && (is_string($decoded['code']) || is_int($decoded['code']))) {
+                $errCode = trim((string)$decoded['code']);
             }
         }
         if ($detail === '') {
             $detail = trim($rawBody) !== '' ? trim($rawBody) : "HTTP {$status}";
         }
-        if (strlen($detail) > 600) {
+        if (function_exists('mb_strlen') && function_exists('mb_substr')) {
+            if (mb_strlen($detail, 'UTF-8') > 600) {
+                $detail = mb_substr($detail, 0, 597, 'UTF-8') . '...';
+            }
+        } elseif (strlen($detail) > 600) {
             $detail = substr($detail, 0, 597) . '...';
         }
         $lower = strtolower(trim($detail . ' ' . $errType . ' ' . $errCode));

@@ -123,6 +123,14 @@ function handleDocumentPointerDown(ev: PointerEvent) {
   }
 }
 
+function handleComboboxFocusOut(ev: FocusEvent) {
+  const root = comboboxRef.value
+  const next = ev.relatedTarget
+  if (root && (!next || !(next instanceof Node) || !root.contains(next))) {
+    modelDropdownOpen.value = false
+  }
+}
+
 onMounted(() => {
   document.addEventListener('pointerdown', handleDocumentPointerDown, true)
   void loadInitial()
@@ -140,7 +148,10 @@ watch(
       errorBanner.value = null
       models.value = []
       modelDropdownOpen.value = false
-      draft.baseUrl = aiStore.config?.provider === next ? aiStore.config.baseUrl : ''
+      const matchesSaved = aiStore.config?.provider === next
+      draft.baseUrl = matchesSaved ? (aiStore.config?.baseUrl ?? '') : ''
+      draft.model = matchesSaved ? (aiStore.config?.model ?? '') : ''
+      draft.editorModel = matchesSaved ? (aiStore.config?.editorModel ?? '') : ''
       if (next !== 'none') {
         void loadModelsList()
       }
@@ -255,9 +266,25 @@ function resetModelToAuto() {
   modelDropdownOpen.value = false
 }
 
-function resetModelAndRetest() {
+async function resetModelAndRetest() {
   resetModelToAuto()
-  void handleTest()
+  // Persist the reset immediately if the stale model was already saved for the active provider
+  if (
+    aiStore.config &&
+    aiStore.config.provider === draft.provider &&
+    aiStore.config.model !== '' &&
+    !draft.apiKey.trim() &&
+    draft.baseUrl.trim() === aiStore.config.baseUrl
+  ) {
+    try {
+      aiStore.config = await saveLlmConfig(buildDraftPayload())
+      saveOk.value = true
+      setTimeout(() => { saveOk.value = false }, 2500)
+    } catch {
+      // Non-fatal: still run test on the cleared draft model
+    }
+  }
+  await handleTest()
 }
 
 function handleBannerAction(actionId: AiRecoveryActionId) {
@@ -387,7 +414,12 @@ async function copyMcpSnippet() {
         </span>
       </div>
 
-      <div ref="comboboxRef" class="combobox" @keydown.escape.stop="closeModelDropdown">
+      <div
+        ref="comboboxRef"
+        class="combobox"
+        @keydown.escape.stop="closeModelDropdown"
+        @focusout="handleComboboxFocusOut"
+      >
         <input
           v-model="draft.model"
           type="text"
@@ -423,7 +455,8 @@ async function copyMcpSnippet() {
           <button
             type="button"
             class="combobox__opt combobox__opt--auto"
-            @mousedown.prevent="resetModelToAuto"
+            @mousedown.prevent
+            @click="resetModelToAuto"
           >
             <span>Automatic (recommended)</span>
             <small>{{ activePreset?.autoModelLabel ?? 'Provider smart default' }}</small>
@@ -434,7 +467,8 @@ async function copyMcpSnippet() {
             :key="m.id"
             type="button"
             class="combobox__opt"
-            @mousedown.prevent="pickModel(m.id)"
+            @mousedown.prevent
+            @click="pickModel(m.id)"
           >
             <span class="combobox__id">{{ m.id }}</span>
             <span class="combobox__tags">
@@ -678,6 +712,11 @@ async function copyMcpSnippet() {
   border-color: #7c9fff;
 }
 
+.field-input::placeholder {
+  color: #8c99be;
+  opacity: 1;
+}
+
 .key-hint,
 .model-status {
   font-size: 11px;
@@ -909,7 +948,7 @@ async function copyMcpSnippet() {
 }
 
 .probe-card__reset-btn {
-  background: #d97706;
+  background: #b45309;
   border: 1px solid #f59e0b;
   color: #ffffff;
   border-radius: 5px;
@@ -921,7 +960,7 @@ async function copyMcpSnippet() {
 }
 
 .probe-card__reset-btn:hover:not(:disabled) {
-  background: #ea8a0c;
+  background: #c9610b;
 }
 
 .mcp-box {

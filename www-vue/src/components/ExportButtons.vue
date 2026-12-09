@@ -3,7 +3,7 @@
     <div
       id="ha-export-buttons"
       :class="{ 'ha-export-buttons--shifted': isDrawerOpen }"
-      :style="{ right: isDrawerOpen ? '400px' : '20px' }"
+      :style="{ right: isDrawerOpen ? 'calc(min(380px, 92vw) + 20px)' : '20px' }"
     >
       <button
         id="ha-export-unity-btn"
@@ -232,7 +232,7 @@ onUnmounted(() => {
 }
 
 #ha-export-buttons.ha-export-buttons--shifted {
-  right: 400px;
+  right: calc(min(380px, 92vw) + 20px);
 }
 
 #ha-export-unity-btn {

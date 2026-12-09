@@ -453,11 +453,18 @@ class LlmConfigStore
         $this->ensureLlmDir();
 
         $existing = $this->readInAppConfig() ?? [];
+        $sameProvider = (($existing['provider'] ?? null) === $provider);
         $cfg = [
             'provider' => $provider,
-            'model' => trim((string)($input['model'] ?? ($existing['model'] ?? ''))),
-            'editorModel' => trim((string)($input['editorModel'] ?? ($existing['editorModel'] ?? ''))),
-            'baseUrl' => trim((string)($input['baseUrl'] ?? ($existing['baseUrl'] ?? ''))),
+            'model' => array_key_exists('model', $input)
+                ? trim((string)($input['model'] ?? ''))
+                : ($sameProvider ? trim((string)($existing['model'] ?? '')) : ''),
+            'editorModel' => array_key_exists('editorModel', $input)
+                ? trim((string)($input['editorModel'] ?? ''))
+                : ($sameProvider ? trim((string)($existing['editorModel'] ?? '')) : ''),
+            'baseUrl' => array_key_exists('baseUrl', $input)
+                ? trim((string)($input['baseUrl'] ?? ''))
+                : ($sameProvider ? trim((string)($existing['baseUrl'] ?? '')) : ''),
             'anonymizeLabels' => array_key_exists('anonymizeLabels', $input)
                 ? (bool)$input['anonymizeLabels']
                 : (bool)($existing['anonymizeLabels'] ?? false),

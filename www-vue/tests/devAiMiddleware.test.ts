@@ -150,6 +150,34 @@ describe('devAiMiddleware live HTTP parity tests', () => {
     expect(goCfg.maskedApiKey).toBe('oc-s…8888')
     expect(goCfg.configured).toBe(true)
 
+    // Clear Key while active provider is opencode_go must clear the shared OpenCode family key
+    const clearedGo = await fetch(`${baseUrl}/llmConfig.php`, { method: 'DELETE' })
+    const clearedCfg = (await clearedGo.json()).config
+    expect(clearedCfg.hasApiKey).toBe(false)
+    expect(clearedCfg.apiKeySource).toBe('none')
+
+    // Re-save opencode with custom baseUrl + model, then switch provider omitting baseUrl/model -> must not leak old baseUrl/model
+    await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        provider: 'opencode',
+        apiKey: 'oc-secret-key-8888',
+        baseUrl: 'https://proxy.example.com/zen/v1',
+        model: 'gpt-5.4-mini',
+      }),
+    })
+    const switchClean = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', provider: 'opencode_go' }),
+    })
+    const cleanGoCfg = (await switchClean.json()).config
+    expect(cleanGoCfg.baseUrl).toBe('')
+    expect(cleanGoCfg.model).toBe('')
+    expect(cleanGoCfg.hasApiKey).toBe(true)
+
     // Switch to unrelated provider (openai) -> must NOT inherit OpenCode key
     const switchOpenAi = await fetch(`${baseUrl}/llmConfig.php`, {
       method: 'POST',
@@ -190,11 +218,22 @@ describe('devAiMiddleware live HTTP parity tests', () => {
   })
 
   it('validates explicit model overrides in Test Connection and accurately classifies upstream 402/400/429 errors', async () => {
+    let modelsMode: 'ok' | '401' | '402' = 'ok'
     let chatMode: 'ok' | '402' | '400_model' | '429_free' = 'ok'
     let lastChatModel = ''
     const mockUpstream = http.createServer((req, res) => {
       if (req.url === '/v1/models') {
         res.setHeader('Content-Type', 'application/json')
+        if (modelsMode === '401') {
+          res.statusCode = 401
+          res.end(JSON.stringify({ error: { message: 'Invalid OpenCode API key' } }))
+          return
+        }
+        if (modelsMode === '402') {
+          res.statusCode = 402
+          res.end(JSON.stringify({ error: { message: 'Balance is empty' } }))
+          return
+        }
         res.end(
           JSON.stringify({
             data: [
@@ -334,10 +373,54 @@ describe('devAiMiddleware live HTTP parity tests', () => {
       })
       expect(await rateStream.text()).toContain('"code":"RATE_LIMITED"')
 
-      // Direct unit check on classifyUpstreamHttpError helper
+      // 7. Stream with blank model must propagate upstream 401/402 from /models instead of hiding as MODEL_NOT_FOUND
+      modelsMode = '402'
+      const modelsQuotaStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      expect(await modelsQuotaStream.text()).toContain('"code":"QUOTA_EXCEEDED"')
+
+      // 8. Pure env/Add-on Config baseline (no in-app file): Test Connection 401 must report apiKeySource='addon-options'
+      const prevProv = process.env.LLM_PROVIDER
+      const prevKey = process.env.LLM_API_KEY
+      try {
+        process.env.LLM_PROVIDER = 'opencode'
+        process.env.LLM_API_KEY = 'oc-env-only-key-1111'
+        await fetch(`${baseUrl}/llmConfig.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reset_to_addon' }),
+        })
+        modelsMode = '401'
+        const envProbeRes = await fetch(`${baseUrl}/llmConfig.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'test',
+            draft: { provider: 'opencode_go', baseUrl: upstreamBase, model: '' },
+          }),
+        })
+        const envProbe = await envProbeRes.json()
+        expect(envProbe.ok).toBe(false)
+        expect(envProbe.error.code).toBe('AUTH_INVALID')
+        expect(envProbe.error.apiKeySource).toBe('addon-options')
+      } finally {
+        modelsMode = 'ok'
+        if (prevProv === undefined) delete process.env.LLM_PROVIDER
+        else process.env.LLM_PROVIDER = prevProv
+        if (prevKey === undefined) delete process.env.LLM_API_KEY
+        else process.env.LLM_API_KEY = prevKey
+      }
+
+      // Direct unit check on classifyUpstreamHttpError helper (including top-level type/detail payloads)
       expect(classifyUpstreamHttpError(402, '{"error":{"message":"balance is empty"}}').code).toBe('QUOTA_EXCEEDED')
       expect(classifyUpstreamHttpError(400, '{"error":{"message":"Model is unavailable"}}').code).toBe('MODEL_NOT_FOUND')
       expect(classifyUpstreamHttpError(400, '{"error":{"type":"FreeUsageLimitError","message":"limit"}}').code).toBe('RATE_LIMITED')
+      expect(classifyUpstreamHttpError(400, '{"type":"FreeUsageLimitError","message":"limit"}').code).toBe('RATE_LIMITED')
+      expect(classifyUpstreamHttpError(400, '{"type":"ModelDeprecated","message":"retired"}').code).toBe('MODEL_NOT_FOUND')
+      expect(classifyUpstreamHttpError(400, '{"detail":"Model does not exist"}').code).toBe('MODEL_NOT_FOUND')
     } finally {
       await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
     }
