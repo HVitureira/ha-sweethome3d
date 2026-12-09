@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { computeBlueprintBounds, extractDiffIds, resolveOpeningCoords } from '@/ai/blueprintSvg'
+import {
+  computeBlueprintBounds,
+  computeRoomLabelPosition,
+  extractDiffIds,
+  resolveOpeningCoords,
+} from '@/ai/blueprintSvg'
 import type { HomePatch, HomeSpec } from '@/ai/homeSpec'
 
 const props = defineProps<{
@@ -71,11 +76,8 @@ function onPointerUp() {
   dragging.value = false
 }
 
-function roomCentroid(points: [number, number][]): [number, number] {
-  if (points.length === 0) return [0, 0]
-  const x = points.reduce((s, p) => s + p[0], 0) / points.length
-  const y = points.reduce((s, p) => s + p[1], 0) / points.length
-  return [x, y]
+function roomLabelPos(points: [number, number][]): [number, number] {
+  return computeRoomLabelPosition(points)
 }
 
 function deviceColor(catalogId: string): string {
@@ -133,13 +135,13 @@ function deviceColor(catalogId: string): string {
             stroke-width="0.04"
           />
           <text
-            :x="roomCentroid(room.points)[0]"
-            :y="roomCentroid(room.points)[1]"
+            :x="roomLabelPos(room.points)[0]"
+            :y="roomLabelPos(room.points)[1]"
             fill="#cbd5e1"
-            font-size="0.28"
+            font-size="0.26"
             font-family="system-ui, sans-serif"
-            text-anchor="middle"
-            dominant-baseline="middle"
+            text-anchor="start"
+            dominant-baseline="hanging"
           >
             {{ room.name }}
           </text>

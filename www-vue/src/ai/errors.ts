@@ -120,7 +120,68 @@ const PROVIDER_AUTO_DEFAULTS: Record<string, string> = {
   openai: 'gpt-4.1-mini',
   anthropic: 'claude-sonnet-4-5',
   gemini: 'gemini-2.5-flash',
-  opencode: 'claude-sonnet-4-5',
+}
+
+/**
+ * Pick an automatic model from `/models` for dynamic-default providers
+ * (`opencode_go`, `opencode`, `ollama`, `openai_compatible`).
+ */
+export function pickAutomaticModelId(provider: string, availableModels: ModelOption[] = []): string {
+  if (provider === 'opencode_go') {
+    const flashPreferred = availableModels.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('flash') && (l.includes('qwen') || l.includes('glm'))
+    })
+    if (flashPreferred) return flashPreferred.id
+    const qwenOrGlm = availableModels.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('qwen') || l.includes('glm')
+    })
+    if (qwenOrGlm) return qwenOrGlm.id
+  }
+  if (availableModels[0]?.id) return availableModels[0].id
+  if (provider === 'opencode') return 'gpt-5.4-mini'
+  return ''
+}
+
+/**
+ * Extract a clean human-readable error message from a raw JSON/text error payload
+ * (up to 600 chars) instead of displaying raw truncated JSON.
+ */
+export function extractCleanErrorDetail(rawText?: string, maxLen = 600): { detail?: string; errorType?: string; errorCode?: string } {
+  const trimmed = (rawText ?? '').trim()
+  if (!trimmed) return {}
+  let detail = trimmed
+  let errorType: string | undefined
+  let errorCode: string | undefined
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      const err = parsed.error
+      if (err && typeof err === 'object') {
+        const errObj = err as Record<string, unknown>
+        if (typeof errObj.message === 'string' && errObj.message.trim()) {
+          detail = errObj.message.trim()
+        }
+        if (typeof errObj.type === 'string' && errObj.type.trim()) {
+          errorType = errObj.type.trim()
+        }
+        if (typeof errObj.code === 'string' && errObj.code.trim()) {
+          errorCode = errObj.code.trim()
+        }
+      } else if (typeof err === 'string' && err.trim()) {
+        detail = err.trim()
+      } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        detail = parsed.message.trim()
+      }
+    } catch {
+      // keep raw text fallback
+    }
+  }
+  if (detail.length > maxLen) {
+    detail = `${detail.slice(0, maxLen - 3)}...`
+  }
+  return { detail, errorType, errorCode }
 }
 
 /**
@@ -155,20 +216,64 @@ export function resolveEffectiveModel(params: {
     }
   }
 
-  const firstInstalled = params.availableModels?.[0]?.id ?? ''
+  const picked = pickAutomaticModelId(params.provider, params.availableModels ?? [])
   return {
     isAutomatic: true,
-    modelId: firstInstalled,
-    displayLabel: firstInstalled ? `Automatic (${firstInstalled})` : 'Automatic (first available model)',
+    modelId: picked,
+    displayLabel: picked ? `Automatic (${picked})` : 'Automatic (first available model)',
   }
+}
+
+function resolveErrorCode(raw: RawBackendError, cleanDetail: string | undefined, extraMeta: string): AiErrorCode {
+  const rawCode = raw.code as AiErrorCode | undefined
+  const status = raw.httpStatus
+  const lower = `${cleanDetail ?? ''} ${raw.message ?? ''} ${extraMeta}`.toLowerCase()
+
+  // Trust explicit non-generic backend codes unless we have a stronger HTTP/message reclassification for generic errors
+  if (rawCode && rawCode !== 'NETWORK_UNREACHABLE') {
+    return rawCode
+  }
+
+  if (status === 401 || status === 403) return 'AUTH_INVALID'
+  if (lower.includes('freeusagelimiterror')) return 'RATE_LIMITED'
+  if (
+    status === 402 ||
+    lower.includes('balance is empty') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('credit balance') ||
+    lower.includes('billing') ||
+    (status !== 429 && lower.includes('quota'))
+  ) {
+    return 'QUOTA_EXCEEDED'
+  }
+  if (status === 429) return 'RATE_LIMITED'
+  if (
+    status === 404 ||
+    ((status === 400 || status === 404 || status === 422 || status === undefined) &&
+      (lower.includes('model is unavailable') ||
+        lower.includes('modeldeprecated') ||
+        lower.includes('model_not_found') ||
+        lower.includes('model not found') ||
+        lower.includes('does not exist')))
+  ) {
+    return 'MODEL_NOT_FOUND'
+  }
+  if (lower.includes('vision') || lower.includes('image_url') || lower.includes('does not support image') || lower.includes('multimodal')) {
+    return 'VISION_UNSUPPORTED'
+  }
+  if (status === 504 || status === 408) return 'TIMEOUT'
+
+  return rawCode ?? 'NETWORK_UNREACHABLE'
 }
 
 /**
  * Map any backend/client error payload into a typed, actionable AiUiError.
  */
 export function mapToAiUiError(raw: RawBackendError): AiUiError {
-  const code = (raw.code ?? 'NETWORK_UNREACHABLE') as AiErrorCode
-  const detail = raw.detail || raw.message
+  const extracted = extractCleanErrorDetail(raw.detail || raw.message)
+  const detail = extracted.detail
+  const extraMeta = `${extracted.errorType ?? ''} ${extracted.errorCode ?? ''}`
+  const code = resolveErrorCode(raw, detail, extraMeta)
   const retryAfterSec =
     typeof raw.retryAfterSec === 'number' && raw.retryAfterSec > 0
       ? Math.round(raw.retryAfterSec)

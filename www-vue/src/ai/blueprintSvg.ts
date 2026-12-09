@@ -154,6 +154,73 @@ export function resolveOpeningCoords(
   return null
 }
 
+function pointInPolygon(px: number, py: number, pts: [number, number][]): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i]
+    const [xj, yj] = pts[j]
+    const intersects = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi
+    if (intersects) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * Compute a clean top-left interior anchor point for a room label so it stays clear
+ * of ceiling lights / smart devices placed near the room centroid.
+ */
+export function computeRoomLabelPosition(points: [number, number][]): [number, number] {
+  if (points.length === 0) return [0, 0]
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const [x, y] of points) {
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+
+  const w = Math.max(0.1, maxX - minX)
+  const h = Math.max(0.1, maxY - minY)
+  const padX = Math.min(0.24, Math.max(0.1, w * 0.08))
+  const padY = Math.min(0.24, Math.max(0.1, h * 0.08))
+
+  const candX = minX + padX
+  const candY = minY + padY
+  if (points.length >= 3 && pointInPolygon(candX, candY, points)) {
+    return [candX, candY]
+  }
+
+  // Non-rectangular / L-shaped rooms where top-left bbox corner is outside the polygon:
+  // scan top interior horizontal slices and anchor near the leftmost interior edge.
+  if (points.length >= 3) {
+    for (const yFrac of [padY / h, 0.22, 0.4]) {
+      const scanY = minY + h * Math.min(0.85, Math.max(0.05, yFrac))
+      const xs: number[] = []
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const [x1, y1] = points[i]
+        const [x2, y2] = points[j]
+        if ((y1 > scanY) !== (y2 > scanY)) {
+          xs.push(x1 + ((scanY - y1) * (x2 - x1)) / (y2 - y1))
+        }
+      }
+      xs.sort((a, b) => a - b)
+      if (xs.length >= 2) {
+        const segW = xs[1] - xs[0]
+        const segPad = Math.min(padX, Math.max(0.06, segW * 0.12))
+        return [xs[0] + segPad, scanY]
+      }
+    }
+  }
+
+  const cx = points.reduce((s, p) => s + p[0], 0) / points.length
+  const cy = points.reduce((s, p) => s + p[1], 0) / points.length
+  return [cx, cy]
+}
+
 export function renderBlueprintSvgString(spec: HomeSpec, patch?: HomePatch | null): string {
   const bounds = computeBlueprintBounds(spec)
   const diff = extractDiffIds(patch)
@@ -183,10 +250,9 @@ export function renderBlueprintSvgString(spec: HomeSpec, patch?: HomePatch | nul
     const stroke = isAdded ? '#22c55e' : isMod ? '#f59e0b' : '#334155'
     parts.push(`<polygon points="${ptsAttr}" fill="${fill}" stroke="${stroke}" stroke-width="0.04"/>`)
 
-    const cx = room.points.reduce((s, p) => s + p[0], 0) / room.points.length
-    const cy = room.points.reduce((s, p) => s + p[1], 0) / room.points.length
+    const [lx, ly] = computeRoomLabelPosition(room.points)
     parts.push(
-      `<text x="${cx.toFixed(2)}" y="${cy.toFixed(2)}" fill="#cbd5e1" font-size="0.28" font-family="system-ui,sans-serif" text-anchor="middle" dominant-baseline="middle">${escapeXml(room.name)}</text>`,
+      `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" fill="#cbd5e1" font-size="0.26" font-family="system-ui,sans-serif" text-anchor="start" dominant-baseline="hanging">${escapeXml(room.name)}</text>`,
     )
   }
 

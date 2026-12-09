@@ -24,9 +24,30 @@ class LlmConfigStore
         'anthropic',
         'gemini',
         'opencode',
+        'opencode_go',
         'ollama',
         'openai_compatible',
     ];
+
+    public static function sharesApiKeyFamily(string $providerA, string $providerB): bool
+    {
+        if ($providerA === $providerB) {
+            return true;
+        }
+        $openCodeFamily = ['opencode', 'opencode_go'];
+        return in_array($providerA, $openCodeFamily, true) && in_array($providerB, $openCodeFamily, true);
+    }
+
+    public static function getKeyLookupProviders(string $provider): array
+    {
+        if ($provider === 'opencode') {
+            return ['opencode', 'opencode_go'];
+        }
+        if ($provider === 'opencode_go') {
+            return ['opencode_go', 'opencode'];
+        }
+        return [$provider];
+    }
 
     private string $llmDir;
     private string $optionsPath;
@@ -122,10 +143,22 @@ class LlmConfigStore
                 'label' => 'OpenCode Zen',
                 'adapter' => 'openai_compat',
                 'defaultBaseUrl' => 'https://opencode.ai/zen/v1',
-                'defaultModel' => 'claude-sonnet-4-5',
-                'autoModelLabel' => 'Automatic (provider default)',
+                'defaultModel' => '',
+                'autoModelLabel' => 'Automatic (first available model)',
                 'requiresKey' => true,
-                'supportsCustomBaseUrl' => false,
+                'supportsCustomBaseUrl' => true,
+                'supportsVision' => true,
+                'supportsModelListing' => true,
+            ],
+            'opencode_go' => [
+                'id' => 'opencode_go',
+                'label' => 'OpenCode Go (Subscription)',
+                'adapter' => 'openai_compat',
+                'defaultBaseUrl' => 'https://opencode.ai/zen/go/v1',
+                'defaultModel' => '',
+                'autoModelLabel' => 'Automatic (first available model)',
+                'requiresKey' => true,
+                'supportsCustomBaseUrl' => true,
                 'supportsVision' => true,
                 'supportsModelListing' => true,
             ],
@@ -291,6 +324,44 @@ class LlmConfigStore
     }
 
     /**
+     * Resolve stored API key (in-app or Add-on Config baseline) for a given provider,
+     * sharing OpenCode keys seamlessly between 'opencode' and 'opencode_go'.
+     */
+    public function resolveApiKeyForProvider(string $provider): array
+    {
+        $addon = $this->readAddonOptions();
+        $addonProvider = in_array((string)($addon['llm_provider'] ?? 'none'), self::VALID_PROVIDERS, true)
+            ? (string)($addon['llm_provider'] ?? 'none')
+            : 'none';
+        $addonApiKey = trim((string)($addon['llm_api_key'] ?? ''));
+
+        $inAppSecrets = $this->readInAppSecrets();
+        $inAppApiKey = '';
+        if (is_array($inAppSecrets['keys'] ?? null)) {
+            foreach (self::getKeyLookupProviders($provider) as $candidate) {
+                if (!empty($inAppSecrets['keys'][$candidate])) {
+                    $inAppApiKey = trim((string)$inAppSecrets['keys'][$candidate]);
+                    break;
+                }
+            }
+        }
+        if ($inAppApiKey === '' && !empty($inAppSecrets['apiKey'])) {
+            $keyOwner = (string)($inAppSecrets['apiKeyProvider'] ?? $provider);
+            if (self::sharesApiKeyFamily($keyOwner, $provider)) {
+                $inAppApiKey = trim((string)$inAppSecrets['apiKey']);
+            }
+        }
+
+        if ($inAppApiKey !== '') {
+            return ['apiKey' => $inAppApiKey, 'apiKeySource' => 'in-app'];
+        }
+        if ($addonApiKey !== '' && self::sharesApiKeyFamily($provider, $addonProvider)) {
+            return ['apiKey' => $addonApiKey, 'apiKeySource' => 'addon-options'];
+        }
+        return ['apiKey' => '', 'apiKeySource' => 'none'];
+    }
+
+    /**
      * Resolve effective runtime configuration (includes raw API key — server-side ONLY).
      */
     public function getEffectiveConfig(): array
@@ -312,16 +383,9 @@ class LlmConfigStore
                 ? (string)$inApp['provider']
                 : ($hasAddon ? $addonProvider : 'none');
 
-            // Resolve provider-scoped in-app key so switching providers never leaks Key A to Provider B
-            $inAppApiKey = '';
-            if (is_array($inAppSecrets['keys'] ?? null) && !empty($inAppSecrets['keys'][$provider])) {
-                $inAppApiKey = trim((string)$inAppSecrets['keys'][$provider]);
-            } elseif (!empty($inAppSecrets['apiKey'])) {
-                $keyOwner = (string)($inAppSecrets['apiKeyProvider'] ?? $provider);
-                if ($keyOwner === $provider) {
-                    $inAppApiKey = trim((string)$inAppSecrets['apiKey']);
-                }
-            }
+            $resolvedKey = $this->resolveApiKeyForProvider($provider);
+            $apiKey = $resolvedKey['apiKey'];
+            $apiKeySource = $resolvedKey['apiKeySource'];
 
             $model = array_key_exists('model', $inApp ?? [])
                 ? trim((string)($inApp['model'] ?? ''))
@@ -334,19 +398,6 @@ class LlmConfigStore
                 : ($provider === $addonProvider ? $addonBaseUrl : '');
 
             $anonymizeLabels = (bool)($inApp['anonymizeLabels'] ?? false);
-
-            // Preserve Add-on Config API key if user edited model/options in-app without overriding key
-            // and provider still matches Add-on Config provider.
-            if ($inAppApiKey !== '') {
-                $apiKey = $inAppApiKey;
-                $apiKeySource = 'in-app';
-            } elseif ($addonApiKey !== '' && $provider === $addonProvider) {
-                $apiKey = $addonApiKey;
-                $apiKeySource = 'addon-options';
-            } else {
-                $apiKey = '';
-                $apiKeySource = 'none';
-            }
 
             return [
                 'provider' => $provider,

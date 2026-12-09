@@ -307,9 +307,42 @@ class LlmClient
     }
 
     /**
+     * Pick the automatic default model from a provider's `/models` list.
+     * - opencode_go: prefer a Qwen/GLM flash model if present, else any Qwen/GLM model, else first available.
+     * - opencode: first available chat model, or 'gpt-5.4-mini' fallback when list is empty.
+     * - others: first available chat model.
+     */
+    public static function pickAutoModel(string $provider, array $models): string
+    {
+        if ($provider === 'opencode_go') {
+            foreach ($models as $m) {
+                $id = trim((string)($m['id'] ?? ''));
+                $lower = strtolower($id);
+                if ($id !== '' && str_contains($lower, 'flash') && (str_contains($lower, 'qwen') || str_contains($lower, 'glm'))) {
+                    return $id;
+                }
+            }
+            foreach ($models as $m) {
+                $id = trim((string)($m['id'] ?? ''));
+                $lower = strtolower($id);
+                if ($id !== '' && (str_contains($lower, 'qwen') || str_contains($lower, 'glm'))) {
+                    return $id;
+                }
+            }
+        }
+        if (!empty($models[0]['id'])) {
+            return trim((string)$models[0]['id']);
+        }
+        if ($provider === 'opencode') {
+            return 'gpt-5.4-mini';
+        }
+        return '';
+    }
+
+    /**
      * Resolve the active model ID (supports Automatic-by-default + editor role override).
      */
-    public static function resolveModelId(array $config, string $role = 'architect'): string
+    public static function resolveModelId(array $config, string $role = 'architect', ?array $preloadedModels = null): string
     {
         $ep = self::resolveProviderEndpoint($config);
         $editorModel = trim((string)($config['editorModel'] ?? ''));
@@ -325,12 +358,18 @@ class LlmClient
             return $ep['defaultModel'];
         }
 
-        // Dynamic auto-detection for home_assistant, ollama, openai_compatible
+        // Dynamic auto-detection for home_assistant, opencode, opencode_go, ollama, openai_compatible
         if ($ep['adapter'] === 'home_assistant') {
-            require_once dirname(__DIR__) . '/haRegistry.php';
-            $topo = ha_registry_build_topology();
-            if (!empty($topo['aiTasks'][0]['entity_id'])) {
-                return (string)$topo['aiTasks'][0]['entity_id'];
+            if ($preloadedModels !== null) {
+                if (!empty($preloadedModels[0]['id'])) {
+                    return (string)$preloadedModels[0]['id'];
+                }
+            } else {
+                require_once dirname(__DIR__) . '/haRegistry.php';
+                $topo = ha_registry_build_topology();
+                if (!empty($topo['aiTasks'][0]['entity_id'])) {
+                    return (string)$topo['aiTasks'][0]['entity_id'];
+                }
             }
             throw new LlmClientException(
                 'MODEL_NOT_FOUND',
@@ -339,9 +378,10 @@ class LlmClient
             );
         }
 
-        $models = self::listModels($config);
-        if (!empty($models[0]['id'])) {
-            return (string)$models[0]['id'];
+        $models = $preloadedModels !== null ? $preloadedModels : self::listModels($config);
+        $picked = self::pickAutoModel($ep['provider'], $models);
+        if ($picked !== '') {
+            return $picked;
         }
         throw new LlmClientException(
             'MODEL_NOT_FOUND',
@@ -452,15 +492,33 @@ class LlmClient
         $ep = self::resolveProviderEndpoint($config);
         $models = self::listModels($config);
         $latencyMs = (int)round((microtime(true) - $start) * 1000);
+        $explicitModel = trim((string)($config['model'] ?? ''));
 
         $resolvedModel = '';
         try {
-            $resolvedModel = self::resolveModelId($config, 'architect');
+            $resolvedModel = self::resolveModelId($config, 'architect', $models);
         } catch (LlmClientException $e) {
             if (count($models) === 0) {
                 throw $e;
             }
-            $resolvedModel = $models[0]['id'];
+            $resolvedModel = self::pickAutoModel($ep['provider'], $models);
+        }
+
+        $modelCount = count($models);
+        $modelFound = true;
+        $modelWarning = null;
+        if ($explicitModel !== '' && $modelCount > 0) {
+            $found = false;
+            foreach ($models as $m) {
+                if (($m['id'] ?? '') === $explicitModel) {
+                    $found = true;
+                    break;
+                }
+            }
+            if (!$found) {
+                $modelFound = false;
+                $modelWarning = "Model '{$explicitModel}' was not found in the {$ep['label']} model list ({$modelCount} available). Reset to Automatic or pick a listed model.";
+            }
         }
 
         $visionReady = false;
@@ -478,8 +536,10 @@ class LlmClient
             'ok' => true,
             'provider' => $ep['provider'],
             'resolvedModel' => $resolvedModel,
+            'modelFound' => $modelFound,
+            'modelWarning' => $modelWarning,
             'latencyMs' => $latencyMs,
-            'modelCount' => count($models),
+            'modelCount' => $modelCount,
             'visionReady' => $visionReady,
             'structuredOutputTier' => $ep['adapter'] === 'home_assistant' ? 2 : 1,
             'checkedAt' => gmdate('c'),
@@ -603,7 +663,11 @@ class LlmClient
                     $toolRes = self::httpJson('POST', $url, $headers, $toolPayload, 90);
                 } catch (LlmClientException $e) {
                     // If model/provider doesn't support tools, break cleanly to direct generation
-                    if ($e->httpStatus === 400 || $e->httpStatus === 422) {
+                    // but never swallow hard model/quota/rate-limit errors
+                    if (
+                        ($e->httpStatus === 400 || $e->httpStatus === 422)
+                        && !in_array($e->errorCode, ['MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'VISION_UNSUPPORTED'], true)
+                    ) {
                         break;
                     }
                     throw $e;
@@ -883,7 +947,7 @@ class LlmClient
             } catch (LlmClientException $e) {
                 if (
                     $mode !== 'plain'
-                    && $e->errorCode !== 'VISION_UNSUPPORTED'
+                    && !in_array($e->errorCode, ['VISION_UNSUPPORTED', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED'], true)
                     && ($e->httpStatus === 400 || $e->httpStatus === 422)
                 ) {
                     continue;
@@ -1084,21 +1148,34 @@ class LlmClient
     private static function mapHttpError(int $status, string $rawBody, array $headers): LlmClientException
     {
         $detail = '';
+        $errType = '';
+        $errCode = '';
         $decoded = json_decode($rawBody, true);
         if (is_array($decoded)) {
             $err = $decoded['error'] ?? null;
-            if (is_array($err) && !empty($err['message'])) {
-                $detail = (string)$err['message'];
+            if (is_array($err)) {
+                if (!empty($err['message'])) {
+                    $detail = trim((string)$err['message']);
+                }
+                if (!empty($err['type'])) {
+                    $errType = trim((string)$err['type']);
+                }
+                if (!empty($err['code'])) {
+                    $errCode = trim((string)$err['code']);
+                }
             } elseif (is_string($err)) {
-                $detail = $err;
+                $detail = trim($err);
             } elseif (!empty($decoded['message'])) {
-                $detail = (string)$decoded['message'];
+                $detail = trim((string)$decoded['message']);
             }
         }
         if ($detail === '') {
-            $detail = trim(substr($rawBody, 0, 300)) ?: "HTTP {$status}";
+            $detail = trim($rawBody) !== '' ? trim($rawBody) : "HTTP {$status}";
         }
-        $lower = strtolower($detail);
+        if (strlen($detail) > 600) {
+            $detail = substr($detail, 0, 597) . '...';
+        }
+        $lower = strtolower(trim($detail . ' ' . $errType . ' ' . $errCode));
 
         $retryAfter = null;
         if (!empty($headers['retry-after']) && is_numeric($headers['retry-after'])) {
@@ -1108,14 +1185,36 @@ class LlmClient
         if ($status === 401 || $status === 403) {
             return new LlmClientException('AUTH_INVALID', 'API key was rejected by the provider.', $status, null, $detail);
         }
-        if ($status === 402 || str_contains($lower, 'insufficient_quota') || str_contains($lower, 'credit balance') || str_contains($lower, 'billing')) {
-            return new LlmClientException('QUOTA_EXCEEDED', 'Provider account quota or credits exhausted.', $status, null, $detail);
+        if (str_contains($lower, 'freeusagelimiterror')) {
+            return new LlmClientException('RATE_LIMITED', 'Provider rate limit or free usage limit reached. Please wait before retrying.', $status ?: 429, $retryAfter ?? 15, $detail);
+        }
+        if (
+            $status === 402
+            || str_contains($lower, 'balance is empty')
+            || str_contains($lower, 'insufficient_quota')
+            || str_contains($lower, 'credit balance')
+            || str_contains($lower, 'billing')
+            || ($status !== 429 && str_contains($lower, 'quota'))
+        ) {
+            return new LlmClientException('QUOTA_EXCEEDED', 'Provider account quota or credits exhausted.', $status ?: 402, null, $detail);
         }
         if ($status === 429) {
             return new LlmClientException('RATE_LIMITED', 'Provider rate limit reached. Please wait before retrying.', 429, $retryAfter ?? 15, $detail);
         }
-        if ($status === 404 || str_contains($lower, 'model_not_found') || str_contains($lower, 'does not exist')) {
-            return new LlmClientException('MODEL_NOT_FOUND', 'The selected model was not found by the provider.', 404, null, $detail);
+        if (
+            $status === 404
+            || (
+                ($status === 400 || $status === 404 || $status === 422)
+                && (
+                    str_contains($lower, 'model is unavailable')
+                    || str_contains($lower, 'modeldeprecated')
+                    || str_contains($lower, 'model_not_found')
+                    || str_contains($lower, 'model not found')
+                    || str_contains($lower, 'does not exist')
+                )
+            )
+        ) {
+            return new LlmClientException('MODEL_NOT_FOUND', 'The selected model was not found or is unavailable on the provider.', $status ?: 404, null, $detail);
         }
         if (str_contains($lower, 'vision') || str_contains($lower, 'image_url') || str_contains($lower, 'does not support image') || str_contains($lower, 'multimodal')) {
             return new LlmClientException('VISION_UNSUPPORTED', 'The active model does not support image analysis.', 400, null, $detail);

@@ -115,9 +115,11 @@ try {
         if ($draftProvider !== $savedEff['provider']) {
             $hasDraftOverride = true;
             $eff['provider'] = $draftProvider;
-            // Do not carry over another provider's saved API key when testing a different provider
-            $eff['apiKey'] = '';
-            $eff['apiKeySource'] = 'none';
+            // Resolve provider-scoped key (including shared OpenCode Zen <-> Go fallback) without leaking unrelated keys
+            $resolvedKey = $store->resolveApiKeyForProvider($draftProvider);
+            $eff['apiKey'] = $resolvedKey['apiKey'];
+            $eff['apiKeySource'] = $resolvedKey['apiKeySource'];
+            $eff['baseUrl'] = '';
         }
         if (array_key_exists('model', $draft)) {
             $dm = trim((string)$draft['model']);

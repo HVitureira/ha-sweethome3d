@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   mapToAiUiError,
   resolveEffectiveModel,
@@ -38,10 +38,23 @@ const testing = ref(false)
 const probeResult = ref<LlmCapabilities | null>(null)
 const errorBanner = ref<AiUiError | null>(null)
 
+const comboboxRef = ref<HTMLElement | null>(null)
 const modelDropdownOpen = ref(false)
 const modelsBusy = ref(false)
 const models = ref<ModelOption[]>([])
 const showAdvanced = ref(false)
+
+const OPENCODE_PROVIDERS = new Set(['opencode', 'opencode_go'])
+
+function sharesSavedKey(savedProvider?: string, targetProvider?: string): boolean {
+  if (!savedProvider || !targetProvider) return false
+  if (savedProvider === targetProvider) return true
+  return OPENCODE_PROVIDERS.has(savedProvider) && OPENCODE_PROVIDERS.has(targetProvider)
+}
+
+const hasSavedKeyForDraft = computed(
+  () => Boolean(aiStore.config?.hasApiKey) && sharesSavedKey(aiStore.config?.provider, draft.provider),
+)
 
 const mcpSnippets = ref<McpSnippetsResponse | null>(null)
 const mcpSnippetMode = ref<'streamableHttp' | 'mcpRemote'>('streamableHttp')
@@ -102,7 +115,22 @@ async function loadInitial() {
   }
 }
 
-onMounted(loadInitial)
+function handleDocumentPointerDown(ev: PointerEvent) {
+  if (!modelDropdownOpen.value) return
+  const root = comboboxRef.value
+  if (root && ev.target instanceof Node && !root.contains(ev.target)) {
+    modelDropdownOpen.value = false
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', handleDocumentPointerDown, true)
+  void loadInitial()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
+})
 
 watch(
   () => draft.provider,
@@ -111,6 +139,8 @@ watch(
       probeResult.value = null
       errorBanner.value = null
       models.value = []
+      modelDropdownOpen.value = false
+      draft.baseUrl = aiStore.config?.provider === next ? aiStore.config.baseUrl : ''
       if (next !== 'none') {
         void loadModelsList()
       }
@@ -142,6 +172,7 @@ async function loadModelsList() {
 }
 
 async function handleSave() {
+  modelDropdownOpen.value = false
   saving.value = true
   errorBanner.value = null
   try {
@@ -159,6 +190,7 @@ async function handleSave() {
 }
 
 async function handleTest() {
+  modelDropdownOpen.value = false
   testing.value = true
   errorBanner.value = null
   probeResult.value = null
@@ -209,6 +241,10 @@ async function handleClearInAppKey() {
   }
 }
 
+function closeModelDropdown() {
+  modelDropdownOpen.value = false
+}
+
 function pickModel(id: string) {
   draft.model = id
   modelDropdownOpen.value = false
@@ -219,8 +255,9 @@ function resetModelToAuto() {
   modelDropdownOpen.value = false
 }
 
-function closeDropdownDelayed() {
-  setTimeout(() => { modelDropdownOpen.value = false }, 160)
+function resetModelAndRetest() {
+  resetModelToAuto()
+  void handleTest()
 }
 
 function handleBannerAction(actionId: AiRecoveryActionId) {
@@ -288,6 +325,7 @@ async function copyMcpSnippet() {
           <option value="anthropic">Anthropic (Claude)</option>
           <option value="gemini">Google Gemini</option>
           <option value="opencode">OpenCode Zen</option>
+          <option value="opencode_go">OpenCode Go (Subscription)</option>
           <option value="ollama">Ollama (Local / LAN)</option>
           <option value="openai_compatible">OpenAI-Compatible Server</option>
         </select>
@@ -310,9 +348,13 @@ async function copyMcpSnippet() {
         <span class="field-label">
           API Key {{ activePreset?.requiresKey ? '' : '(optional)' }}
         </span>
-        <span v-if="aiStore.config?.hasApiKey && aiStore.config?.provider === draft.provider" class="key-hint">
-          Saved: <code>{{ aiStore.config.maskedApiKey }}</code>
-          ({{ aiStore.config.apiKeySource === 'addon-options' ? 'Add-on Config' : 'In-App' }})
+        <span v-if="hasSavedKeyForDraft" class="key-hint">
+          Saved: <code>{{ aiStore.config?.maskedApiKey }}</code>
+          ({{
+            aiStore.config?.apiKeySource === 'addon-options'
+              ? 'Add-on Config'
+              : 'In-App'
+          }}{{ aiStore.config?.provider !== draft.provider ? ' · shared OpenCode key' : '' }})
         </span>
       </div>
       <div class="key-input-row">
@@ -321,7 +363,7 @@ async function copyMcpSnippet() {
           type="password"
           autocomplete="new-password"
           class="field-input"
-          :placeholder="aiStore.config?.hasApiKey && aiStore.config?.provider === draft.provider ? 'Leave blank to keep saved key' : 'Paste API key…'"
+          :placeholder="hasSavedKeyForDraft ? 'Leave blank to keep saved key' : 'Paste API key…'"
         />
         <button
           v-if="aiStore.config?.apiKeySource === 'in-app' && aiStore.config?.provider === draft.provider"
@@ -345,14 +387,18 @@ async function copyMcpSnippet() {
         </span>
       </div>
 
-      <div class="combobox">
+      <div ref="comboboxRef" class="combobox" @keydown.escape.stop="closeModelDropdown">
         <input
           v-model="draft.model"
           type="text"
           class="field-input"
+          role="combobox"
+          :aria-expanded="modelDropdownOpen"
+          aria-autocomplete="list"
           placeholder="Automatic (recommended) — click or type to choose a specific model"
           @focus="modelDropdownOpen = true"
-          @blur="closeDropdownDelayed"
+          @click="modelDropdownOpen = true"
+          @keydown.escape.stop="closeModelDropdown"
         />
         <button
           v-if="draft.model.trim()"
@@ -373,7 +419,7 @@ async function copyMcpSnippet() {
           ↻
         </button>
 
-        <div v-if="modelDropdownOpen" class="combobox__menu">
+        <div v-if="modelDropdownOpen" class="combobox__menu" role="listbox">
           <button
             type="button"
             class="combobox__opt combobox__opt--auto"
@@ -454,11 +500,40 @@ async function copyMcpSnippet() {
       <span v-if="saveOk" class="save-ok">✓ Saved</span>
     </div>
 
-    <div v-if="probeResult?.ok" class="probe-card">
-      ✓ Connected · <strong>{{ probeResult.latencyMs }} ms</strong>
-      · {{ probeResult.modelCount }} chat model(s)
-      · Active: <code>{{ probeResult.resolvedModel }}</code>
-      · {{ probeResult.visionReady ? '👁 Vision ready' : 'Text only' }}
+    <div
+      v-if="probeResult?.ok"
+      class="probe-card"
+      :class="{ 'probe-card--warn': probeResult.modelFound === false }"
+      role="status"
+    >
+      <template v-if="probeResult.modelFound === false">
+        <div class="probe-card__warn-row">
+          <div class="probe-card__warn-body">
+            <strong>⚠ Connected, but model not found</strong> · {{ probeResult.latencyMs }} ms
+            · {{ probeResult.modelCount }} chat model(s) available
+            <div class="probe-card__warn-detail">
+              {{
+                probeResult.modelWarning ||
+                `Model '${probeResult.resolvedModel}' is not in the provider's returned model list.`
+              }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="probe-card__reset-btn"
+            :disabled="testing"
+            @click="resetModelAndRetest"
+          >
+            Reset to Automatic
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        ✓ Connected · <strong>{{ probeResult.latencyMs }} ms</strong>
+        · {{ probeResult.modelCount }} chat model(s)
+        · Active: <code>{{ probeResult.resolvedModel }}</code>
+        · {{ probeResult.visionReady ? '👁 Vision ready' : 'Text only' }}
+      </template>
     </div>
 
     <!-- Phase 3: Opt-In External MCP Server Status & Snippets -->
@@ -529,7 +604,7 @@ async function copyMcpSnippet() {
 }
 
 .section-title {
-  color: #8090b8;
+  color: #c4d0f0;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
@@ -540,7 +615,7 @@ async function copyMcpSnippet() {
 .ai-settings__sub {
   margin: 0;
   font-size: 12px;
-  color: #8e9cc4;
+  color: #a8b4d4;
 }
 
 .source-badge {
@@ -551,9 +626,9 @@ async function copyMcpSnippet() {
   white-space: nowrap;
 }
 
-.source-badge--in-app { background: #1e3554; color: #7cc4ff; border: 1px solid #346094; }
+.source-badge--in-app { background: #1e3554; color: #93d0ff; border: 1px solid #346094; }
 .source-badge--addon-options { background: #1e3d32; color: #7be3b5; border: 1px solid #2e6b54; }
-.source-badge--none { background: #2c2c44; color: #9a9ab8; border: 1px solid #424264; }
+.source-badge--none { background: #2c2c44; color: #c4d0f0; border: 1px solid #484870; }
 
 .field {
   display: flex;
@@ -583,14 +658,14 @@ async function copyMcpSnippet() {
 .field-label {
   font-size: 12px;
   font-weight: 600;
-  color: #9090b8;
+  color: #c4d0f0;
 }
 
 .field-input {
   background: #12122a;
   border: 1px solid #3a3a5c;
   border-radius: 4px;
-  color: #e0e0ff;
+  color: #eef2ff;
   padding: 7px 10px;
   font-size: 13px;
   font-family: 'Menlo', 'Consolas', monospace;
@@ -606,10 +681,15 @@ async function copyMcpSnippet() {
 .key-hint,
 .model-status {
   font-size: 11px;
-  color: #96a4cc;
+  color: #a8b4d4;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.key-hint code,
+.model-status strong {
+  color: #e4ebff;
 }
 
 .key-input-row {
@@ -650,7 +730,7 @@ async function copyMcpSnippet() {
   top: calc(100% + 4px);
   left: 0;
   right: 0;
-  max-height: 240px;
+  max-height: 210px;
   overflow-y: auto;
   background: #14162c;
   border: 1px solid #475285;
@@ -664,7 +744,7 @@ async function copyMcpSnippet() {
   background: none;
   border: none;
   border-bottom: 1px solid #222645;
-  color: #dbe2ff;
+  color: #eef2ff;
   padding: 8px 10px;
   text-align: left;
   cursor: pointer;
@@ -681,12 +761,18 @@ async function copyMcpSnippet() {
 
 .combobox__opt--auto {
   background: #1a2444;
-  color: #93c5fd;
+  color: #eef2ff;
   font-weight: 600;
+}
+
+.combobox__opt--auto small {
+  color: #9fb0d8;
+  font-weight: 500;
 }
 
 .combobox__id {
   font-family: 'Menlo', 'Consolas', monospace;
+  color: #eef2ff;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -699,17 +785,18 @@ async function copyMcpSnippet() {
 
 .tag {
   font-size: 10px;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 3px;
+  color: #9fb0d8;
 }
 
-.tag--vision { background: #1e3a5f; color: #7dd3fc; }
-.tag--free { background: #1a3f2f; color: #6ee7b7; }
+.tag--vision { background: #1e3a5f; color: #bae6fd; }
+.tag--free { background: #1a3f2f; color: #86efac; }
 
 .combobox__empty {
   padding: 10px;
   font-size: 12px;
-  color: #8b95ba;
+  color: #a8b4d4;
 }
 
 .inline-spin {
@@ -734,7 +821,7 @@ async function copyMcpSnippet() {
 .advanced-toggle {
   background: none;
   border: none;
-  color: #9ba8d6;
+  color: #c4d0f0;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -753,7 +840,7 @@ async function copyMcpSnippet() {
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: #b0b8d0;
+  color: #d0daf5;
   cursor: pointer;
 }
 
@@ -775,7 +862,7 @@ async function copyMcpSnippet() {
 
 .btn--primary { background: #3a5fff; color: #fff; }
 .btn--primary:hover:not(:disabled) { background: #5070ff; }
-.btn--secondary { background: transparent; color: #a7b4db; border: 1px solid #3a3a5c; }
+.btn--secondary { background: transparent; color: #c4d0f0; border: 1px solid #484870; }
 .btn--secondary:hover:not(:disabled) { background: #2c2c4a; }
 .btn-inline { border-radius: 4px; padding: 6px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .btn-inline--danger { background: #3c1f2c; border: 1px solid #7d3650; color: #ffc0d0; }
@@ -795,6 +882,48 @@ async function copyMcpSnippet() {
   font-size: 12px;
 }
 
+.probe-card--warn {
+  background: #332510;
+  border-color: #b47b24;
+  color: #fef3c7;
+}
+
+.probe-card__warn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.probe-card__warn-body {
+  flex: 1;
+  min-width: 200px;
+}
+
+.probe-card__warn-detail {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #fde68a;
+  line-height: 1.4;
+}
+
+.probe-card__reset-btn {
+  background: #d97706;
+  border: 1px solid #f59e0b;
+  color: #ffffff;
+  border-radius: 5px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.probe-card__reset-btn:hover:not(:disabled) {
+  background: #ea8a0c;
+}
+
 .mcp-box {
   border-top: 1px solid #333355;
   padding-top: 12px;
@@ -808,7 +937,7 @@ async function copyMcpSnippet() {
   justify-content: space-between;
   align-items: center;
   font-size: 13px;
-  color: #d8e0ff;
+  color: #c4d0f0;
 }
 
 .mcp-pill {
@@ -819,13 +948,17 @@ async function copyMcpSnippet() {
 }
 
 .mcp-pill--on { background: #1c3f31; color: #6ee7b7; }
-.mcp-pill--off { background: #2c2c44; color: #9a9ab8; }
+.mcp-pill--off { background: #2c2c44; color: #c4d0f0; }
 
 .mcp-note {
   margin: 0;
   font-size: 12px;
-  color: #97a3c8;
+  color: #a8b4d4;
   line-height: 1.45;
+}
+
+.mcp-note code {
+  color: #e4ebff;
 }
 
 .mcp-tabs {
@@ -837,8 +970,8 @@ async function copyMcpSnippet() {
 
 .mcp-tabs button {
   background: #191c34;
-  border: 1px solid #383f69;
-  color: #a8b6e0;
+  border: 1px solid #424a7a;
+  color: #c4d0f0;
   border-radius: 4px;
   padding: 4px 10px;
   font-size: 11px;

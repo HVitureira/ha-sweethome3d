@@ -1,6 +1,10 @@
 <template>
   <Teleport to="body">
-    <div id="ha-export-buttons" :class="{ 'ha-export-buttons--shifted': aiStore.drawerOpen }">
+    <div
+      id="ha-export-buttons"
+      :class="{ 'ha-export-buttons--shifted': isDrawerOpen }"
+      :style="{ right: isDrawerOpen ? '400px' : '20px' }"
+    >
       <button
         id="ha-export-unity-btn"
         :disabled="isExporting"
@@ -52,11 +56,12 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useUnityExport } from '@/composables/useUnityExport'
 import { useAiStore } from '@/stores/aiStore'
 
 const aiStore = useAiStore()
+const isDrawerOpen = computed(() => aiStore.drawerOpen)
 const {
   isExporting,
   loadingMessage,
@@ -224,7 +229,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   pointer-events: all;
-  transition: right 0.2s ease;
 }
 
 #ha-export-buttons.ha-export-buttons--shifted {

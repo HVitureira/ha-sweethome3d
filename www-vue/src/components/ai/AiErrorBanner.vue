@@ -102,15 +102,52 @@ onUnmounted(clearTimer)
 }
 
 .ai-err--danger {
-  background: #2b1824;
-  border: 1px solid #8a354d;
-  color: #ffd7e0;
+  background: #33131f;
+  border: 1px solid #9f3352;
+  color: #fecdd3;
+}
+
+.ai-err--danger .ai-err__title {
+  color: #fff1f2;
+}
+
+.ai-err--danger .ai-err__msg {
+  color: #fecdd3;
+}
+
+.ai-err--danger .ai-err__code {
+  color: #ffe4e6;
+  background: rgba(0, 0, 0, 0.35);
+  opacity: 1;
+}
+
+.ai-err--danger .ai-err__toggle {
+  color: #fda4af;
+  opacity: 1;
+}
+
+.ai-err--danger .ai-err__toggle:hover {
+  color: #fecdd3;
+}
+
+.ai-err--danger .ai-err__close,
+.ai-err--danger .ai-err__detail pre {
+  color: #fff1f2;
 }
 
 .ai-err--warn {
-  background: #2b2416;
-  border: 1px solid #8a6d2f;
-  color: #ffe9b8;
+  background: #2e2412;
+  border: 1px solid #a17c2f;
+  color: #fde68a;
+}
+
+.ai-err--warn .ai-err__title {
+  color: #fef3c7;
+}
+
+.ai-err--warn .ai-err__toggle {
+  color: #fcd34d;
+  opacity: 1;
 }
 
 .ai-err__top {
@@ -177,14 +214,18 @@ onUnmounted(clearTimer)
 }
 
 .ai-err__btn {
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.08);
-  color: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff1f2;
   border-radius: 5px;
   padding: 5px 11px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.ai-err--warn .ai-err__btn:not(.ai-err__btn--primary) {
+  color: #fef3c7;
 }
 
 .ai-err__btn:hover:not(:disabled) {
@@ -209,11 +250,11 @@ onUnmounted(clearTimer)
 .ai-err__toggle {
   background: none;
   border: none;
-  color: inherit;
+  color: #fda4af;
   font-size: 11px;
+  font-weight: 500;
   text-decoration: underline;
   cursor: pointer;
-  opacity: 0.8;
   margin-left: auto;
 }
 

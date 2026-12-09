@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDevAiMiddleware } from '../devAiMiddleware'
+import { createDevAiMiddleware, classifyUpstreamHttpError } from '../devAiMiddleware'
 
 function startTestServer(middleware: ReturnType<typeof createDevAiMiddleware>): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve) => {
@@ -109,5 +109,237 @@ describe('devAiMiddleware live HTTP parity tests', () => {
     // Traversal must be rejected with 400
     const badRes = await fetch(`${baseUrl}/homeSnapshot.php?action=list&home=..%2Fsecret`)
     expect(badRes.status).toBe(400)
+  })
+
+  it('exposes opencode_go preset with custom base URL support and shares OpenCode API keys across Zen and Go (including env fallback)', async () => {
+    const getRes = await fetch(`${baseUrl}/llmConfig.php`)
+    const init = await getRes.json()
+    const presets = init.config.presets as Array<Record<string, any>>
+    const zen = presets.find((p) => p.id === 'opencode')
+    const go = presets.find((p) => p.id === 'opencode_go')
+    expect(zen).toMatchObject({
+      label: 'OpenCode Zen',
+      defaultBaseUrl: 'https://opencode.ai/zen/v1',
+      defaultModel: '',
+      supportsCustomBaseUrl: true,
+    })
+    expect(go).toMatchObject({
+      label: 'OpenCode Go (Subscription)',
+      defaultBaseUrl: 'https://opencode.ai/zen/go/v1',
+      defaultModel: '',
+      supportsCustomBaseUrl: true,
+    })
+
+    // Save key under opencode
+    const saveZen = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', provider: 'opencode', apiKey: 'oc-secret-key-8888', model: '' }),
+    })
+    expect((await saveZen.json()).config.hasApiKey).toBe(true)
+
+    // Switch to opencode_go without re-typing key -> must reuse OpenCode key seamlessly
+    const switchGo = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', provider: 'opencode_go', model: '' }),
+    })
+    const goCfg = (await switchGo.json()).config
+    expect(goCfg.provider).toBe('opencode_go')
+    expect(goCfg.hasApiKey).toBe(true)
+    expect(goCfg.maskedApiKey).toBe('oc-s…8888')
+    expect(goCfg.configured).toBe(true)
+
+    // Switch to unrelated provider (openai) -> must NOT inherit OpenCode key
+    const switchOpenAi = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', provider: 'openai', model: '' }),
+    })
+    const openAiCfg = (await switchOpenAi.json()).config
+    expect(openAiCfg.hasApiKey).toBe(false)
+    expect(openAiCfg.configured).toBe(false)
+
+    // Env / Add-on Config fallback: opencode env key reused when in-app switches to opencode_go
+    const prevProv = process.env.LLM_PROVIDER
+    const prevKey = process.env.LLM_API_KEY
+    try {
+      process.env.LLM_PROVIDER = 'opencode'
+      process.env.LLM_API_KEY = 'oc-addon-env-key-4321'
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset_to_addon' }),
+      })
+      const switchToGoFromEnv = await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save', provider: 'opencode_go', model: '' }),
+      })
+      const envGoCfg = (await switchToGoFromEnv.json()).config
+      expect(envGoCfg.provider).toBe('opencode_go')
+      expect(envGoCfg.hasApiKey).toBe(true)
+      expect(envGoCfg.apiKeySource).toBe('addon-options')
+      expect(envGoCfg.maskedApiKey).toBe('oc-a…4321')
+    } finally {
+      if (prevProv === undefined) delete process.env.LLM_PROVIDER
+      else process.env.LLM_PROVIDER = prevProv
+      if (prevKey === undefined) delete process.env.LLM_API_KEY
+      else process.env.LLM_API_KEY = prevKey
+    }
+  })
+
+  it('validates explicit model overrides in Test Connection and accurately classifies upstream 402/400/429 errors', async () => {
+    let chatMode: 'ok' | '402' | '400_model' | '429_free' = 'ok'
+    let lastChatModel = ''
+    const mockUpstream = http.createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'kimi-k2.5', name: 'Kimi K2.5' },
+              { id: 'glm-4.5-flash', name: 'GLM 4.5 Flash' },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/v1/chat/completions') {
+        const chunks: Buffer[] = []
+        req.on('data', (c: Buffer) => chunks.push(c))
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}') as Record<string, any>
+          lastChatModel = String(body.model || '')
+          res.setHeader('Content-Type', 'application/json')
+          if (chatMode === '402') {
+            res.statusCode = 402
+            res.end(
+              JSON.stringify({
+                error: {
+                  message: `Balance is empty for this workspace. ${'Details about billing quota. '.repeat(12)}`,
+                },
+              }),
+            )
+            return
+          }
+          if (chatMode === '400_model') {
+            res.statusCode = 400
+            res.end(
+              JSON.stringify({
+                error: { type: 'ModelDeprecated', message: 'Model is unavailable: claude-sonnet-4-5' },
+              }),
+            )
+            return
+          }
+          if (chatMode === '429_free') {
+            res.statusCode = 429
+            res.end(
+              JSON.stringify({
+                error: { type: 'FreeUsageLimitError', message: 'Free usage limit exceeded' },
+              }),
+            )
+            return
+          }
+          res.end(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }))
+        })
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => mockUpstream.listen(0, '127.0.0.1', () => resolve()))
+    const upstreamPort = (mockUpstream.address() as { port: number }).port
+    const upstreamBase = `http://127.0.0.1:${upstreamPort}/v1`
+
+    try {
+      // Save opencode_go pointing at mock upstream
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'opencode_go',
+          apiKey: 'oc-live-test-key',
+          baseUrl: upstreamBase,
+          model: '',
+        }),
+      })
+
+      // 1. Test Connection with automatic model -> picks glm-4.5-flash & modelFound=true
+      const autoProbeRes = await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test', draft: { provider: 'opencode_go', baseUrl: upstreamBase, model: '' } }),
+      })
+      const autoProbe = await autoProbeRes.json()
+      expect(autoProbe.ok).toBe(true)
+      expect(autoProbe.probe.resolvedModel).toBe('glm-4.5-flash')
+      expect(autoProbe.probe.modelFound).toBe(true)
+
+      // 2. Test Connection with unknown explicit model -> modelFound=false + warning
+      const badModelProbeRes = await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test',
+          draft: { provider: 'opencode_go', baseUrl: upstreamBase, model: 'claude-sonnet-4-5' },
+        }),
+      })
+      const badModelProbe = await badModelProbeRes.json()
+      expect(badModelProbe.ok).toBe(true)
+      expect(badModelProbe.probe.modelFound).toBe(false)
+      expect(badModelProbe.probe.modelWarning).toContain('claude-sonnet-4-5')
+
+      // 3. Stream with blank model auto-picks glm-4.5-flash
+      chatMode = 'ok'
+      const okStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      expect(await okStream.text()).toContain('event: done')
+      expect(lastChatModel).toBe('glm-4.5-flash')
+
+      // 4. Upstream 402 -> QUOTA_EXCEEDED with full extracted message (>300 chars, <=600 chars)
+      chatMode = '402'
+      const quotaStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      const quotaText = await quotaStream.text()
+      expect(quotaText).toContain('"code":"QUOTA_EXCEEDED"')
+      expect(quotaText).toContain('Balance is empty for this workspace.')
+      expect(quotaText).not.toContain('{\\"error\\"')
+
+      // 5. Upstream 400 Model is unavailable -> MODEL_NOT_FOUND
+      chatMode = '400_model'
+      const modelErrStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      const modelErrText = await modelErrStream.text()
+      expect(modelErrText).toContain('"code":"MODEL_NOT_FOUND"')
+      expect(modelErrText).toContain('Model is unavailable: claude-sonnet-4-5')
+
+      // 6. Upstream 429 FreeUsageLimitError -> RATE_LIMITED
+      chatMode = '429_free'
+      const rateStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      expect(await rateStream.text()).toContain('"code":"RATE_LIMITED"')
+
+      // Direct unit check on classifyUpstreamHttpError helper
+      expect(classifyUpstreamHttpError(402, '{"error":{"message":"balance is empty"}}').code).toBe('QUOTA_EXCEEDED')
+      expect(classifyUpstreamHttpError(400, '{"error":{"message":"Model is unavailable"}}').code).toBe('MODEL_NOT_FOUND')
+      expect(classifyUpstreamHttpError(400, '{"error":{"type":"FreeUsageLimitError","message":"limit"}}').code).toBe('RATE_LIMITED')
+    } finally {
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
+    }
   })
 })

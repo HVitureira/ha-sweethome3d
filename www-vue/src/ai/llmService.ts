@@ -27,6 +27,8 @@ export interface LlmCapabilities {
   ok?: boolean
   provider?: string
   resolvedModel?: string
+  modelFound?: boolean
+  modelWarning?: string | null
   latencyMs?: number
   modelCount?: number
   visionReady?: boolean

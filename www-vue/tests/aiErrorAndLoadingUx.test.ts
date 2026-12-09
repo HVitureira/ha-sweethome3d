@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { filterChatModels, mapToAiUiError, resolveEffectiveModel } from '../src/ai/errors'
+import {
+  extractCleanErrorDetail,
+  filterChatModels,
+  mapToAiUiError,
+  resolveEffectiveModel,
+} from '../src/ai/errors'
+import { computeRoomLabelPosition, renderBlueprintSvgString } from '../src/ai/blueprintSvg'
 
 describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', () => {
   it('filters out non-chat noise models (whisper, tts, embedding, dall-e, moderation, realtime)', () => {
@@ -86,5 +92,113 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     const cancelled = mapToAiUiError({ code: 'CANCELLED' })
     expect(cancelled.retryable).toBe(true)
     expect(cancelled.message).toContain('prompt')
+  })
+
+  it('reclassifies HTTP 402, Model is unavailable, and FreeUsageLimitError cleanly and extracts JSON messages up to 600 chars', () => {
+    const longMsg = `Balance is empty on this account. ${'Please add credits to continue authoring. '.repeat(10)}`
+    expect(longMsg.length).toBeGreaterThan(350)
+    expect(longMsg.length).toBeLessThan(600)
+
+    const quota402 = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 402,
+      detail: JSON.stringify({ error: { message: longMsg } }),
+    })
+    expect(quota402.code).toBe('QUOTA_EXCEEDED')
+    expect(quota402.detail).toBe(longMsg.trim())
+    expect(quota402.detail).not.toContain('{"error"')
+
+    const modelUnavailable400 = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 400,
+      detail: JSON.stringify({
+        error: { type: 'ModelDeprecated', message: 'Model is unavailable: claude-sonnet-4-5' },
+      }),
+    })
+    expect(modelUnavailable400.code).toBe('MODEL_NOT_FOUND')
+    expect(modelUnavailable400.detail).toBe('Model is unavailable: claude-sonnet-4-5')
+    expect(modelUnavailable400.actions.map((a) => a.id)).toContain('reset_model_auto')
+
+    const freeLimit = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 429,
+      detail: JSON.stringify({
+        error: { type: 'FreeUsageLimitError', message: 'Daily free usage limit reached' },
+      }),
+    })
+    expect(freeLimit.code).toBe('RATE_LIMITED')
+    expect(freeLimit.retryable).toBe(true)
+
+    const huge = 'X'.repeat(700)
+    const extracted = extractCleanErrorDetail(JSON.stringify({ error: { message: huge } }))
+    expect(extracted.detail?.length).toBe(600)
+    expect(extracted.detail?.endsWith('...')).toBe(true)
+  })
+
+  it('auto-picks Qwen/GLM flash models for opencode_go and falls back to gpt-5.4-mini for opencode', () => {
+    expect(
+      resolveEffectiveModel({
+        provider: 'opencode_go',
+        configuredModel: '',
+        availableModels: [
+          { id: 'kimi-k2.5', name: 'Kimi K2.5' },
+          { id: 'glm-4.5-flash', name: 'GLM 4.5 Flash' },
+          { id: 'qwen3-coder', name: 'Qwen 3 Coder' },
+        ],
+      }),
+    ).toMatchObject({
+      isAutomatic: true,
+      modelId: 'glm-4.5-flash',
+    })
+
+    expect(
+      resolveEffectiveModel({
+        provider: 'opencode',
+        configuredModel: '',
+        availableModels: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' }],
+      }),
+    ).toMatchObject({
+      isAutomatic: true,
+      modelId: 'gpt-5.4-mini',
+    })
+
+    expect(
+      resolveEffectiveModel({
+        provider: 'opencode',
+        configuredModel: '',
+        availableModels: [],
+      }),
+    ).toMatchObject({
+      isAutomatic: true,
+      modelId: 'gpt-5.4-mini',
+    })
+  })
+
+  it('positions blueprint room labels at top-left interior with text-anchor="start" away from room center', () => {
+    const rect: [number, number][] = [[0, 0], [5, 0], [5, 4], [0, 4]]
+    const [lx, ly] = computeRoomLabelPosition(rect)
+    expect(lx).toBeGreaterThan(0)
+    expect(lx).toBeLessThan(1)
+    expect(ly).toBeGreaterThan(0)
+    expect(ly).toBeLessThan(1)
+
+    // L-shaped room missing top-left corner (0..2, 0..2) must still place label inside polygon
+    const lShape: [number, number][] = [[2, 0], [5, 0], [5, 4], [0, 4], [0, 2], [2, 2]]
+    const [llx, lly] = computeRoomLabelPosition(lShape)
+    expect(llx).toBeGreaterThan(2)
+    expect(llx).toBeLessThan(5)
+    expect(lly).toBeGreaterThan(0)
+    expect(lly).toBeLessThan(2)
+
+    const svg = renderBlueprintSvgString({
+      name: 'Test',
+      walls: [],
+      rooms: [{ id: 'r1', name: 'Living Room', points: rect }],
+      openings: [],
+      items: [{ id: 'i1', catalogId: 'ha_light_ceiling', name: 'Ceiling Light', x: 2.5, y: 2.0 }],
+    })
+    expect(svg).toContain('text-anchor="start"')
+    expect(svg).toContain('dominant-baseline="hanging"')
+    expect(svg).toContain('Living Room')
   })
 })

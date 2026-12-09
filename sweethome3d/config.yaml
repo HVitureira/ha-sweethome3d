@@ -34,7 +34,7 @@ schema:
   homeassistant_address: str?
   homeassistant_token: password?
   use_ssl: bool?
-  llm_provider: list(none|home_assistant|openrouter|openai|anthropic|gemini|opencode|ollama|openai_compatible)?
+  llm_provider: list(none|home_assistant|openrouter|openai|anthropic|gemini|opencode|opencode_go|ollama|openai_compatible)?
   llm_api_key: password?
   llm_model: str?
   llm_base_url: str?

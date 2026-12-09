@@ -102,7 +102,7 @@ This controls WebSocket protocol selection:
 
 ### Option: `llm_provider`
 
-Selects the AI provider for the in-app authoring assistant (`none`, `home_assistant`, `openrouter`, `openai`, `anthropic`, `gemini`, `opencode`, `ollama`, or `openai_compatible`).
+Selects the AI provider for the in-app authoring assistant (`none`, `home_assistant`, `openrouter`, `openai`, `anthropic`, `gemini`, `opencode`, `opencode_go`, `ollama`, or `openai_compatible`).
 
 **Default:** `"none"`
 
@@ -144,7 +144,7 @@ Click **✨ AI Assistant** in the top tab bar on the Floor Plan tab to launch th
 
 1. **Zero-Key Quick Auto-Layout (No AI required):** Uses your Home Assistant Areas and Devices to deterministically build a multi-room wall-joined layout with smart devices already placed and bound.
 2. **Home Assistant Native AI (`home_assistant`):** Uses your existing Home Assistant `ai_task.*` entity over the local Supervisor WebSocket — zero extra API keys needed. Auto-detected in the Wizard when an `ai_task.*` entity exists.
-3. **Bring Your Own Key (BYOK):** Supports **OpenRouter**, **OpenAI**, **Anthropic (Claude)**, **Google Gemini**, **OpenCode Zen**, **Local Ollama**, and any **OpenAI-Compatible** server.
+3. **Bring Your Own Key (BYOK):** Supports **OpenRouter**, **OpenAI**, **Anthropic (Claude)**, **Google Gemini**, **OpenCode Zen**, **OpenCode Go (Subscription)**, **Local Ollama**, and any **OpenAI-Compatible** server.
 
 ### Add-on Configuration vs. In-App Settings
 

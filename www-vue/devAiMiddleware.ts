@@ -21,12 +21,121 @@ const PRESETS = [
   { id: 'openai', label: 'OpenAI', adapter: 'openai_compat', defaultBaseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4.1-mini', autoModelLabel: 'Automatic (gpt-4.1-mini)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', defaultBaseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-5', autoModelLabel: 'Automatic (claude-sonnet-4-5)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'gemini', label: 'Google Gemini', adapter: 'openai_compat', defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash', autoModelLabel: 'Automatic (gemini-2.5-flash)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
-  { id: 'opencode', label: 'OpenCode Zen', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/v1', defaultModel: 'claude-sonnet-4-5', autoModelLabel: 'Automatic (provider default)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
+  { id: 'opencode', label: 'OpenCode Zen', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
+  { id: 'opencode_go', label: 'OpenCode Go (Subscription)', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/go/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
   { id: 'ollama', label: 'Ollama (Local / LAN)', adapter: 'openai_compat', defaultBaseUrl: 'http://localhost:11434/v1', defaultModel: '', autoModelLabel: 'Automatic (first installed model)', requiresKey: false, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
   { id: 'openai_compatible', label: 'OpenAI-Compatible Server', adapter: 'openai_compat', defaultBaseUrl: '', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: false, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
 ] as const
 
 const NOISE_PATTERNS = ['whisper', 'tts', 'embedding', 'embed', 'dall-e', 'moderation', 'realtime', 'transcribe', 'speech', 'rerank']
+
+const OPENCODE_FAMILY = new Set(['opencode', 'opencode_go'])
+
+export function sharesApiKeyFamily(providerA: string, providerB: string): boolean {
+  if (providerA === providerB) return true
+  return OPENCODE_FAMILY.has(providerA) && OPENCODE_FAMILY.has(providerB)
+}
+
+function getKeyLookupProviders(provider: string): string[] {
+  if (provider === 'opencode') return ['opencode', 'opencode_go']
+  if (provider === 'opencode_go') return ['opencode_go', 'opencode']
+  return [provider]
+}
+
+export function pickAutoModel(provider: string, models: Array<{ id: string }>): string {
+  if (provider === 'opencode_go') {
+    const flashPreferred = models.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('flash') && (l.includes('qwen') || l.includes('glm'))
+    })
+    if (flashPreferred) return flashPreferred.id
+    const qwenOrGlm = models.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('qwen') || l.includes('glm')
+    })
+    if (qwenOrGlm) return qwenOrGlm.id
+  }
+  if (models[0]?.id) return models[0].id
+  if (provider === 'opencode') return 'gpt-5.4-mini'
+  return ''
+}
+
+export function classifyUpstreamHttpError(
+  status: number,
+  rawBody: string,
+  retryAfterHeader?: string | null,
+): { code: string; httpStatus: number; message: string; detail: string; retryAfterSec?: number } {
+  let detail = ''
+  let errType = ''
+  let errCode = ''
+  try {
+    const decoded = JSON.parse(rawBody) as Record<string, any>
+    if (decoded && typeof decoded === 'object') {
+      const err = decoded.error
+      if (err && typeof err === 'object') {
+        if (typeof err.message === 'string' && err.message.trim()) detail = err.message.trim()
+        if (typeof err.type === 'string' && err.type.trim()) errType = err.type.trim()
+        if (typeof err.code === 'string' && err.code.trim()) errCode = err.code.trim()
+      } else if (typeof err === 'string' && err.trim()) {
+        detail = err.trim()
+      } else if (typeof decoded.message === 'string' && decoded.message.trim()) {
+        detail = decoded.message.trim()
+      }
+    }
+  } catch {
+    // non-JSON error payload
+  }
+  if (!detail) {
+    detail = rawBody.trim() || `HTTP ${status}`
+  }
+  if (detail.length > 600) {
+    detail = `${detail.slice(0, 597)}...`
+  }
+
+  const lower = `${detail} ${errType} ${errCode}`.toLowerCase()
+  let retryAfterSec: number | undefined
+  if (retryAfterHeader && /^\d+$/.test(retryAfterHeader.trim())) {
+    retryAfterSec = Math.max(1, Math.min(300, Number(retryAfterHeader.trim())))
+  }
+
+  if (status === 401 || status === 403) {
+    return { code: 'AUTH_INVALID', httpStatus: status, message: 'API key was rejected by the provider.', detail }
+  }
+  if (lower.includes('freeusagelimiterror')) {
+    return { code: 'RATE_LIMITED', httpStatus: status || 429, message: 'Provider rate limit or free usage limit reached.', detail, retryAfterSec: retryAfterSec ?? 15 }
+  }
+  if (
+    status === 402 ||
+    lower.includes('balance is empty') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('credit balance') ||
+    lower.includes('billing') ||
+    (status !== 429 && lower.includes('quota'))
+  ) {
+    return { code: 'QUOTA_EXCEEDED', httpStatus: status || 402, message: 'Provider account quota or credits exhausted.', detail }
+  }
+  if (status === 429) {
+    return { code: 'RATE_LIMITED', httpStatus: 429, message: 'Provider rate limit reached.', detail, retryAfterSec: retryAfterSec ?? 15 }
+  }
+  if (
+    status === 404 ||
+    ((status === 400 || status === 404 || status === 422) &&
+      (lower.includes('model is unavailable') ||
+        lower.includes('modeldeprecated') ||
+        lower.includes('model_not_found') ||
+        lower.includes('model not found') ||
+        lower.includes('does not exist')))
+  ) {
+    return { code: 'MODEL_NOT_FOUND', httpStatus: status || 404, message: 'The selected model was not found or is unavailable on the provider.', detail }
+  }
+  if (lower.includes('vision') || lower.includes('image_url') || lower.includes('does not support image') || lower.includes('multimodal')) {
+    return { code: 'VISION_UNSUPPORTED', httpStatus: 400, message: 'The active model does not support image analysis.', detail }
+  }
+  if (status === 504 || status === 408) {
+    return { code: 'TIMEOUT', httpStatus: status, message: 'The AI provider timed out.', detail }
+  }
+  return { code: 'NETWORK_UNREACHABLE', httpStatus: status || 502, message: `Provider returned HTTP ${status}.`, detail, ...(retryAfterSec ? { retryAfterSec } : {}) }
+}
 
 function maskKey(k: string): string {
   const t = k.trim()
@@ -45,7 +154,32 @@ function readBody(req: IncomingMessage): Promise<string> {
 export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
   const devCfgPath = path.join(repoRoot, '.llm-dev-config.json')
 
-  function loadEffective(): DevLlmStored & { source: 'in-app' | 'addon-options' | 'none'; hasAddonBaseline: boolean } {
+  function resolveStoredKey(
+    provider: string,
+    saved: DevLlmStored | null,
+    envBase: { provider: string; apiKey: string },
+  ): { apiKey: string; apiKeySource: 'in-app' | 'addon-options' | 'none' } {
+    if (saved) {
+      if (saved.keys) {
+        for (const cand of getKeyLookupProviders(provider)) {
+          const k = saved.keys[cand]?.trim()
+          if (k) return { apiKey: k, apiKeySource: 'in-app' }
+        }
+      } else if (saved.apiKey?.trim() && sharesApiKeyFamily(saved.provider || provider, provider)) {
+        return { apiKey: saved.apiKey.trim(), apiKeySource: 'in-app' }
+      }
+    }
+    if (envBase.apiKey.trim() && sharesApiKeyFamily(provider, envBase.provider)) {
+      return { apiKey: envBase.apiKey.trim(), apiKeySource: 'addon-options' }
+    }
+    return { apiKey: '', apiKeySource: 'none' }
+  }
+
+  function loadEffective(): DevLlmStored & {
+    apiKeySource: 'in-app' | 'addon-options' | 'none'
+    source: 'in-app' | 'addon-options' | 'none'
+    hasAddonBaseline: boolean
+  } {
     const envProvider = process.env.LLM_PROVIDER || 'none'
     const envBase = {
       provider: envProvider,
@@ -59,10 +193,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
       try {
         const saved = JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
         const prov = saved.provider || 'none'
-        const savedKey = saved.keys?.[prov] || (saved.keys ? '' : (saved.apiKey || ''))
+        const keyInfo = resolveStoredKey(prov, saved, envBase)
         return {
           provider: prov,
-          apiKey: savedKey || (prov === envBase.provider ? envBase.apiKey : ''),
+          apiKey: keyInfo.apiKey,
+          apiKeySource: keyInfo.apiKeySource,
           keys: saved.keys,
           model: saved.model ?? '',
           editorModel: saved.editorModel ?? '',
@@ -78,9 +213,28 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
     }
 
     if (hasEnv) {
-      return { ...envBase, editorModel: '', anonymizeLabels: false, capabilities: {}, source: 'addon-options', hasAddonBaseline: true }
+      return {
+        ...envBase,
+        apiKeySource: envBase.apiKey ? 'addon-options' : 'none',
+        editorModel: '',
+        anonymizeLabels: false,
+        capabilities: {},
+        source: 'addon-options',
+        hasAddonBaseline: true,
+      }
     }
-    return { provider: 'none', apiKey: '', model: '', editorModel: '', baseUrl: '', anonymizeLabels: false, capabilities: {}, source: 'none', hasAddonBaseline: false }
+    return {
+      provider: 'none',
+      apiKey: '',
+      apiKeySource: 'none',
+      model: '',
+      editorModel: '',
+      baseUrl: '',
+      anonymizeLabels: false,
+      capabilities: {},
+      source: 'none',
+      hasAddonBaseline: false,
+    }
   }
 
   function toPublicConfig(eff: ReturnType<typeof loadEffective>) {
@@ -89,7 +243,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
       provider: eff.provider,
       hasApiKey: Boolean(eff.apiKey),
       maskedApiKey: maskKey(eff.apiKey ?? ''),
-      apiKeySource: eff.apiKey ? (eff.source === 'addon-options' ? 'addon-options' : 'in-app') : 'none',
+      apiKeySource: eff.apiKeySource,
       model: eff.model ?? '',
       editorModel: eff.editorModel ?? '',
       effectiveModelLabel: eff.model || preset?.autoModelLabel || 'Automatic (recommended)',
@@ -301,7 +455,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           const prev = loadEffective()
           const nextProv = String(body.provider || 'none')
           const keys: Record<string, string> = { ...(prev.keys ?? {}) }
-          if (!prev.keys && prev.apiKey && prev.provider !== 'none') {
+          if (!prev.keys && prev.apiKey && prev.apiKeySource === 'in-app' && prev.provider !== 'none') {
             keys[prev.provider] = prev.apiKey
           }
           if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
@@ -327,23 +481,32 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         const savedEff = loadEffective()
         const draft = (body.draft || {}) as Record<string, any>
         const effProvider = draft.provider || savedEff.provider
+        const envBase = { provider: process.env.LLM_PROVIDER || 'none', apiKey: process.env.LLM_API_KEY || '' }
+        const inheritedKey = resolveStoredKey(effProvider, savedEff, envBase)
+        const draftKey = typeof draft.apiKey === 'string' && draft.apiKey.trim() ? draft.apiKey.trim() : ''
         const eff = {
           ...savedEff,
           provider: effProvider,
           model: draft.model !== undefined ? String(draft.model).trim() : savedEff.model,
           editorModel: draft.editorModel !== undefined ? String(draft.editorModel).trim() : savedEff.editorModel,
-          baseUrl: draft.baseUrl !== undefined ? String(draft.baseUrl).trim() : savedEff.baseUrl,
-          apiKey:
-            typeof draft.apiKey === 'string' && draft.apiKey.trim()
-              ? draft.apiKey.trim()
+          baseUrl:
+            draft.baseUrl !== undefined
+              ? String(draft.baseUrl).trim()
               : effProvider === savedEff.provider
-                ? savedEff.apiKey
-                : savedEff.keys?.[effProvider] || '',
+                ? savedEff.baseUrl
+                : '',
+          apiKey: draftKey || inheritedKey.apiKey,
+          apiKeySource: draftKey ? ('in-app' as const) : inheritedKey.apiKeySource,
         }
         const preset = PRESETS.find((p) => p.id === eff.provider)
         if (!preset) {
           res.statusCode = 400
           res.end(JSON.stringify({ ok: false, error: { code: 'NOT_CONFIGURED', message: 'No provider selected' } }))
+          return
+        }
+        if (preset.requiresKey && !eff.apiKey) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: { code: 'NOT_CONFIGURED', message: `An API key is required for ${preset.label}.` } }))
           return
         }
         let baseUrl = (eff.baseUrl || preset.defaultBaseUrl).replace(/\/+$/, '')
@@ -375,8 +538,10 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           if (models.length === 0) {
             const resp = await fetch(`${baseUrl}/models`, { headers })
             if (!resp.ok) {
-              res.statusCode = resp.status
-              res.end(JSON.stringify({ ok: false, error: { code: resp.status === 401 || resp.status === 403 ? 'AUTH_INVALID' : 'NETWORK_UNREACHABLE', httpStatus: resp.status, message: `HTTP ${resp.status}` } }))
+              const errText = await resp.text()
+              const classified = classifyUpstreamHttpError(resp.status, errText, resp.headers.get('retry-after'))
+              res.statusCode = classified.httpStatus
+              res.end(JSON.stringify({ ok: false, error: { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider } }))
               return
             }
             const json = (await resp.json()) as Record<string, any>
@@ -390,12 +555,22 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
             res.end(JSON.stringify({ ok: true, models }))
             return
           }
+          const explicitModel = (eff.model || '').trim()
+          const resolvedModel = explicitModel || preset.defaultModel || pickAutoModel(eff.provider, models)
+          let modelFound = true
+          let modelWarning: string | null = null
+          if (explicitModel && models.length > 0 && !models.some((m) => m.id === explicitModel)) {
+            modelFound = false
+            modelWarning = `Model '${explicitModel}' was not found in the ${preset.label} model list (${models.length} available). Reset to Automatic or pick a listed model.`
+          }
           res.end(JSON.stringify({
             ok: true,
             probe: {
               ok: true,
               provider: eff.provider,
-              resolvedModel: eff.model || preset.defaultModel || models[0]?.id || '',
+              resolvedModel,
+              modelFound,
+              modelWarning,
               latencyMs: Date.now() - start,
               modelCount: models.length,
               visionReady: true,
@@ -431,8 +606,38 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
       if (eff.provider === 'ollama' && baseUrl && !baseUrl.endsWith('/v1')) {
         baseUrl += '/v1'
       }
-      const model = (body.role === 'editor' && eff.editorModel ? eff.editorModel : eff.model) || preset.defaultModel
+      let model = (body.role === 'editor' && eff.editorModel ? eff.editorModel : eff.model) || preset.defaultModel
       try {
+        if (!model && preset.adapter !== 'home_assistant') {
+          const listHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
+          if (preset.adapter === 'anthropic') {
+            listHeaders['x-api-key'] = eff.apiKey || ''
+            listHeaders['anthropic-version'] = '2023-06-01'
+          } else if (eff.apiKey) {
+            listHeaders.Authorization = `Bearer ${eff.apiKey}`
+          }
+          try {
+            const mResp = await fetch(`${baseUrl}/models`, { headers: listHeaders })
+            if (mResp.ok) {
+              const mJson = (await mResp.json()) as Record<string, any>
+              const rawList = (mJson.data || mJson.models || []) as Array<Record<string, any>>
+              const chatModels = rawList
+                .map((m) => ({ id: String(m.id || m.name || '') }))
+                .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
+              model = pickAutoModel(eff.provider, chatModels)
+            }
+          } catch {
+            // fall through to provider fallback
+          }
+          if (!model) {
+            model = pickAutoModel(eff.provider, [])
+          }
+          if (!model) {
+            emit('error', { code: 'MODEL_NOT_FOUND', httpStatus: 404, message: `No models detected from ${preset.label}. Enter a model ID in AI Settings.` })
+            res.end()
+            return
+          }
+        }
         let content = ''
         if (preset.adapter === 'anthropic') {
           const msgs = (body.messages || []) as Array<{ role: string; content: any }>
@@ -464,11 +669,8 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           })
           if (!upstream.ok) {
             const text = await upstream.text()
-            emit('error', {
-              code: upstream.status === 401 || upstream.status === 403 ? 'AUTH_INVALID' : upstream.status === 429 ? 'RATE_LIMITED' : 'NETWORK_UNREACHABLE',
-              httpStatus: upstream.status,
-              detail: text.slice(0, 300),
-            })
+            const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
+            emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
             res.end()
             return
           }
@@ -487,11 +689,8 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           })
           if (!upstream.ok) {
             const text = await upstream.text()
-            emit('error', {
-              code: upstream.status === 401 || upstream.status === 403 ? 'AUTH_INVALID' : upstream.status === 429 ? 'RATE_LIMITED' : 'NETWORK_UNREACHABLE',
-              httpStatus: upstream.status,
-              detail: text.slice(0, 300),
-            })
+            const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
+            emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
             res.end()
             return
           }
