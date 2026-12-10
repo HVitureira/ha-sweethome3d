@@ -33,6 +33,64 @@ export interface UndoHistoryEntry {
 
 const IDB_NAME = 'hasweethome3d-ai-history'
 const IDB_STORE = 'turns'
+const UI_SIZE_STORAGE_KEY = 'hasweethome3d-ai-ui-size'
+
+export const AI_UI_SIZE_BOUNDS = {
+  drawerMin: 340,
+  drawerMax: 780,
+  drawerDefault: 440,
+  wizardMinW: 640,
+  wizardMaxW: 1600,
+  wizardDefaultW: 920,
+  wizardMinH: 520,
+  wizardMaxH: 1200,
+  wizardDefaultH: 720,
+} as const
+
+export function clampDrawerWidth(width: number): number {
+  if (!Number.isFinite(width)) return AI_UI_SIZE_BOUNDS.drawerDefault
+  return Math.round(Math.max(AI_UI_SIZE_BOUNDS.drawerMin, Math.min(AI_UI_SIZE_BOUNDS.drawerMax, width)))
+}
+
+export function clampWizardWidth(width: number): number {
+  if (!Number.isFinite(width)) return AI_UI_SIZE_BOUNDS.wizardDefaultW
+  return Math.round(Math.max(AI_UI_SIZE_BOUNDS.wizardMinW, Math.min(AI_UI_SIZE_BOUNDS.wizardMaxW, width)))
+}
+
+export function clampWizardHeight(height: number): number {
+  if (!Number.isFinite(height)) return AI_UI_SIZE_BOUNDS.wizardDefaultH
+  return Math.round(Math.max(AI_UI_SIZE_BOUNDS.wizardMinH, Math.min(AI_UI_SIZE_BOUNDS.wizardMaxH, height)))
+}
+
+function loadSavedUiSizes(): { drawerWidth: number; wizardWidth: number; wizardHeight: number } {
+  const defaults = {
+    drawerWidth: AI_UI_SIZE_BOUNDS.drawerDefault,
+    wizardWidth: AI_UI_SIZE_BOUNDS.wizardDefaultW,
+    wizardHeight: AI_UI_SIZE_BOUNDS.wizardDefaultH,
+  }
+  if (typeof localStorage === 'undefined') return defaults
+  try {
+    const raw = localStorage.getItem(UI_SIZE_STORAGE_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return {
+      drawerWidth: clampDrawerWidth(Number(parsed.drawerWidth ?? defaults.drawerWidth)),
+      wizardWidth: clampWizardWidth(Number(parsed.wizardWidth ?? defaults.wizardWidth)),
+      wizardHeight: clampWizardHeight(Number(parsed.wizardHeight ?? defaults.wizardHeight)),
+    }
+  } catch {
+    return defaults
+  }
+}
+
+function persistUiSizes(sizes: { drawerWidth: number; wizardWidth: number; wizardHeight: number }): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(UI_SIZE_STORAGE_KEY, JSON.stringify(sizes))
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function openHistoryDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
@@ -131,9 +189,14 @@ export const useAiStore = defineStore('ai', () => {
   const topologyLoading = ref(false)
   const topologyError = ref<AiUiError | null>(null)
 
-  // UI surface visibility (drawerOpen is observed by ExportButtons.vue to avoid overlap)
+  // UI surface visibility & persisted sizing (observed by ExportButtons.vue to avoid overlap)
+  const initialSizes = loadSavedUiSizes()
   const wizardOpen = ref(false)
   const drawerOpen = ref(false)
+  const drawerWidth = ref(initialSizes.drawerWidth)
+  const wizardWidth = ref(initialSizes.wizardWidth)
+  const wizardHeight = ref(initialSizes.wizardHeight)
+  const wizardMaximized = ref(false)
 
   // Staged progress, elapsed timer, slow-model cue & AbortController
   const busy = ref(false)
@@ -279,6 +342,30 @@ export const useAiStore = defineStore('ai', () => {
     wizardOpen.value = false
   }
 
+  function setDrawerWidth(width: number): void {
+    drawerWidth.value = clampDrawerWidth(width)
+    persistUiSizes({
+      drawerWidth: drawerWidth.value,
+      wizardWidth: wizardWidth.value,
+      wizardHeight: wizardHeight.value,
+    })
+  }
+
+  function setWizardSize(width: number, height: number): void {
+    wizardMaximized.value = false
+    wizardWidth.value = clampWizardWidth(width)
+    wizardHeight.value = clampWizardHeight(height)
+    persistUiSizes({
+      drawerWidth: drawerWidth.value,
+      wizardWidth: wizardWidth.value,
+      wizardHeight: wizardHeight.value,
+    })
+  }
+
+  function toggleWizardMaximized(): void {
+    wizardMaximized.value = !wizardMaximized.value
+  }
+
   function toggleDrawer(): void {
     if (wizardOpen.value) wizardOpen.value = false
     drawerOpen.value = !drawerOpen.value
@@ -360,6 +447,10 @@ export const useAiStore = defineStore('ai', () => {
     topologyError,
     wizardOpen,
     drawerOpen,
+    drawerWidth,
+    wizardWidth,
+    wizardHeight,
+    wizardMaximized,
     busy,
     stageSteps,
     activeStepIndex,
@@ -394,6 +485,9 @@ export const useAiStore = defineStore('ai', () => {
     openWizard,
     closeWizard,
     toggleDrawer,
+    setDrawerWidth,
+    setWizardSize,
+    toggleWizardMaximized,
     openAssistantSmart,
     ensureTurnsLoaded,
     appendTurn,

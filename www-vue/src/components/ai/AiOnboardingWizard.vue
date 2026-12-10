@@ -2,9 +2,10 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { loadCatalogIndex } from '@/ai/catalogIndex'
+import { getEntityFieldHints } from '@/ai/entityFieldHints'
 import { mapToAiUiError, type AiRecoveryActionId } from '@/ai/errors'
 import { generateQuickAutoLayoutFromHa } from '@/ai/haMatcher'
-import { HOME_SPEC_JSON_SCHEMA, type HomeSpec } from '@/ai/homeSpec'
+import { HOME_SPEC_JSON_SCHEMA, type HomeItemSpec, type HomeSpec } from '@/ai/homeSpec'
 import {
   AiClientError,
   createHomeSnapshot,
@@ -20,8 +21,11 @@ import { buildHomeSpecMessages } from '@/ai/prompts'
 import { runWithSpecRepairLoop } from '@/ai/repairLoop'
 import { compileHomeSpecToSh3d, getActiveSh3dHome } from '@/ai/sh3dCompiler'
 import { isVoiceInputSupported, startVoiceDictation, type VoiceSession } from '@/ai/voiceInput'
+import EntitySelector from '@/components/common/EntitySelector.vue'
 import { normalizeHomeName, useUnityExport } from '@/composables/useUnityExport'
+import { fetchEntities, type HAEntity } from '@/services/haApiService'
 import { useAiStore } from '@/stores/aiStore'
+import { suggestSiblingMotionEntities } from '@/utils/deviceDetection'
 import AiErrorBanner from './AiErrorBanner.vue'
 import AiProgressStepper from './AiProgressStepper.vue'
 import BlueprintPreview from './BlueprintPreview.vue'
@@ -45,7 +49,108 @@ const haDevicesInPreview = computed(() =>
   (aiStore.previewSpec?.items ?? []).filter((i) => i.catalogId.startsWith('ha_')),
 )
 
-const haEntityOptions = computed(() => aiStore.topology?.entities ?? [])
+const fallbackHaEntities = computed<HAEntity[]>(() =>
+  (aiStore.topology?.entities ?? []).map((e) => ({
+    entity_id: e.entity_id,
+    state: e.state ?? '',
+    friendly_name: e.name ?? '',
+  })),
+)
+
+const liveEntitiesStatus = ref<{ count: number; live: boolean; refreshing: boolean }>({
+  count: 0,
+  live: false,
+  refreshing: false,
+})
+
+function onEntitiesLoaded(payload: { count: number; live: boolean }) {
+  liveEntitiesStatus.value.count = payload.count
+  liveEntitiesStatus.value.live = payload.live
+}
+
+async function refreshLiveHaEntities() {
+  liveEntitiesStatus.value.refreshing = true
+  try {
+    const list = await fetchEntities(true)
+    liveEntitiesStatus.value = { count: list.length, live: true, refreshing: false }
+  } catch {
+    liveEntitiesStatus.value.live = false
+    liveEntitiesStatus.value.refreshing = false
+  }
+}
+
+async function onPreviewPrimaryEntityChange(item: HomeItemSpec, rawValue: string) {
+  const val = rawValue.trim()
+  item.haEntityId = val || null
+  const hints = getEntityFieldHints(item.catalogId)
+  if (hints.isMotionSensor && val) {
+    try {
+      const liveList = await fetchEntities().catch(() => fallbackHaEntities.value)
+      const siblings = suggestSiblingMotionEntities(val, liveList)
+      if (hints.isMotionLightSensor && siblings.illuminanceEntityId && !item.illuminanceEntityId) {
+        item.illuminanceEntityId = siblings.illuminanceEntityId
+      }
+      if (siblings.batteryEntityId && !item.batteryEntityId) {
+        item.batteryEntityId = siblings.batteryEntityId
+      }
+    } catch {
+      // ignore sibling auto-suggestion errors
+    }
+  }
+}
+
+// Resizable wizard modal state
+const modalRef = ref<HTMLElement | null>(null)
+const isResizing = ref(false)
+let resizeCleanup: (() => void) | null = null
+
+const isWideStep3 = computed(() => aiStore.wizardMaximized || aiStore.wizardWidth >= 860)
+
+const modalStyle = computed<Record<string, string>>(() => {
+  if (aiStore.wizardMaximized) {
+    return {
+      width: '96vw',
+      height: '94vh',
+      maxWidth: '96vw',
+      maxHeight: '94vh',
+    }
+  }
+  return {
+    width: `min(${aiStore.wizardWidth}px, 96vw)`,
+    height: `min(${aiStore.wizardHeight}px, 94vh)`,
+    maxWidth: '96vw',
+    maxHeight: '94vh',
+  }
+})
+
+function startWizardResize(axis: 'x' | 'y' | 'xy', ev: PointerEvent) {
+  if (ev.button !== 0) return
+  ev.preventDefault()
+  const rect = modalRef.value?.getBoundingClientRect()
+  const startW = rect ? rect.width : aiStore.wizardWidth
+  const startH = rect ? rect.height : aiStore.wizardHeight
+  const startX = ev.clientX
+  const startY = ev.clientY
+  isResizing.value = true
+
+  const onMove = (moveEv: PointerEvent) => {
+    // Modal is centered, so dragging right edge outward expands both sides by 2*dx
+    const nextW = axis === 'y' ? startW : startW + (moveEv.clientX - startX) * 2
+    const nextH = axis === 'x' ? startH : startH + (moveEv.clientY - startY) * 2
+    aiStore.setWizardSize(nextW, nextH)
+  }
+  const onUp = () => {
+    isResizing.value = false
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    resizeCleanup = null
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+  resizeCleanup = onUp
+}
 
 watch(
   () => aiStore.wizardOpen,
@@ -64,6 +169,7 @@ watch(
 
 onUnmounted(() => {
   voiceSession?.stop()
+  resizeCleanup?.()
 })
 
 function toggleArea(areaId: string) {
@@ -405,7 +511,12 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
       @keyup.stop
       @click.self="aiStore.closeWizard()"
     >
-      <div class="wiz-modal">
+      <div
+        ref="modalRef"
+        class="wiz-modal"
+        :class="{ 'wiz-modal--resizing': isResizing }"
+        :style="modalStyle"
+      >
         <header class="wiz-header">
           <div>
             <h2>✨ AI Smart-Home Authoring Wizard</h2>
@@ -416,7 +527,18 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
               <span :class="{ active: step === 4 }">4. Apply &amp; 3D Export</span>
             </div>
           </div>
-          <button type="button" class="wiz-close" aria-label="Close" @click="aiStore.closeWizard()">×</button>
+          <div class="wiz-header-actions">
+            <button
+              type="button"
+              class="wiz-icon-btn"
+              :title="aiStore.wizardMaximized ? 'Restore default size' : 'Maximize window'"
+              :aria-label="aiStore.wizardMaximized ? 'Restore default size' : 'Maximize window'"
+              @click="aiStore.toggleWizardMaximized()"
+            >
+              {{ aiStore.wizardMaximized ? '⤡' : '⤢' }}
+            </button>
+            <button type="button" class="wiz-close" aria-label="Close" @click="aiStore.closeWizard()">×</button>
+          </div>
         </header>
 
         <div class="wiz-body">
@@ -590,27 +712,108 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
           </div>
 
           <!-- STEP 3: 2D SVG Blueprint Preview & HA Binding Review -->
-          <div v-else-if="step === 3 && aiStore.previewSpec" class="wiz-step">
-            <BlueprintPreview :spec="aiStore.previewSpec" height="270px" />
+          <div v-else-if="step === 3 && aiStore.previewSpec" class="wiz-step wiz-step--preview">
+            <div class="preview-layout" :class="{ 'preview-layout--split': isWideStep3 && haDevicesInPreview.length > 0 }">
+              <div class="preview-pane">
+                <BlueprintPreview
+                  :spec="aiStore.previewSpec"
+                  :height="isWideStep3 ? '400px' : '300px'"
+                />
 
-            <div v-if="aiStore.previewWarnings.length > 0" class="warn-list">
-              <strong>Validation notes ({{ aiStore.previewWarnings.length }}):</strong>
-              <ul>
-                <li v-for="(w, i) in aiStore.previewWarnings.slice(0, 5)" :key="i">{{ w }}</li>
-              </ul>
-            </div>
+                <div v-if="aiStore.previewWarnings.length > 0" class="warn-list">
+                  <strong>Validation notes ({{ aiStore.previewWarnings.length }}):</strong>
+                  <ul>
+                    <li v-for="(w, i) in aiStore.previewWarnings.slice(0, 5)" :key="i">{{ w }}</li>
+                  </ul>
+                </div>
+              </div>
 
-            <div v-if="haDevicesInPreview.length > 0" class="ha-bindings">
-              <strong class="field-label">Smart Device HA Bindings ({{ haDevicesInPreview.length }})</strong>
-              <div class="binding-list">
-                <div v-for="item in haDevicesInPreview" :key="item.id" class="binding-row">
-                  <span class="binding-name">{{ item.name || item.catalogId }}</span>
-                  <select v-model="item.haEntityId" class="wiz-select">
-                    <option :value="null">— Unbound —</option>
-                    <option v-for="e in haEntityOptions" :key="e.entity_id" :value="e.entity_id">
-                      {{ e.entity_id }} ({{ e.name }})
-                    </option>
-                  </select>
+              <div v-if="haDevicesInPreview.length > 0" class="ha-bindings">
+                <div class="ha-bindings__header">
+                  <strong class="field-label">Smart Device HA Bindings ({{ haDevicesInPreview.length }})</strong>
+                  <div class="ha-bindings__meta">
+                    <span class="ha-live-badge" :class="{ 'ha-live-badge--live': liveEntitiesStatus.live }">
+                      {{ liveEntitiesStatus.live ? `Live HA (${liveEntitiesStatus.count})` : 'Fallback list' }}
+                    </span>
+                    <button
+                      type="button"
+                      class="ha-refresh-btn"
+                      :disabled="liveEntitiesStatus.refreshing"
+                      title="Reload live Home Assistant entities"
+                      @click="refreshLiveHaEntities"
+                    >
+                      {{ liveEntitiesStatus.refreshing ? '…' : '↻' }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="binding-list">
+                  <div v-for="item in haDevicesInPreview" :key="item.id" class="binding-card">
+                    <div class="binding-card__head">
+                      <span class="binding-name">{{ item.name || item.catalogId }}</span>
+                      <span class="binding-type">{{ getEntityFieldHints(item.catalogId).primaryLabel }}</span>
+                    </div>
+
+                    <EntitySelector
+                      :model-value="item.haEntityId ?? ''"
+                      :placeholder="getEntityFieldHints(item.catalogId).placeholder"
+                      :preferred-domain="getEntityFieldHints(item.catalogId).preferredDomain"
+                      :preferred-keywords="getEntityFieldHints(item.catalogId).preferredKeywords"
+                      :fallback-entities="fallbackHaEntities"
+                      theme="dark"
+                      teleport-dropdown
+                      clearable
+                      @update:model-value="(val) => onPreviewPrimaryEntityChange(item, val)"
+                      @entities-loaded="onEntitiesLoaded"
+                    />
+
+                    <!-- Optional linked illuminance entity for combo motion+light (#106) -->
+                    <div v-if="getEntityFieldHints(item.catalogId).isMotionLightSensor" class="binding-sub">
+                      <span class="binding-sub__label">☀️ Illuminance</span>
+                      <EntitySelector
+                        :model-value="item.illuminanceEntityId ?? ''"
+                        placeholder="Optional sensor.* illuminance / lux"
+                        preferred-domain="sensor"
+                        :preferred-keywords="['illuminance', 'lux', 'light_level']"
+                        :fallback-entities="fallbackHaEntities"
+                        theme="dark"
+                        teleport-dropdown
+                        clearable
+                        @update:model-value="(val) => { item.illuminanceEntityId = val.trim() || null }"
+                      />
+                    </div>
+
+                    <!-- Optional linked battery entity for motion sensors (#104/#106) -->
+                    <div v-if="getEntityFieldHints(item.catalogId).isMotionSensor" class="binding-sub">
+                      <span class="binding-sub__label">🔋 Battery</span>
+                      <EntitySelector
+                        :model-value="item.batteryEntityId ?? ''"
+                        placeholder="Optional sensor.* battery %"
+                        preferred-domain="sensor"
+                        :preferred-keywords="['battery']"
+                        :fallback-entities="fallbackHaEntities"
+                        theme="dark"
+                        teleport-dropdown
+                        clearable
+                        @update:model-value="(val) => { item.batteryEntityId = val.trim() || null }"
+                      />
+                    </div>
+
+                    <!-- Optional controlled light entity for wall switches -->
+                    <div v-if="getEntityFieldHints(item.catalogId).isSwitchDevice" class="binding-sub">
+                      <span class="binding-sub__label">🔗 Controls</span>
+                      <EntitySelector
+                        :model-value="item.controlsEntityId ?? ''"
+                        placeholder="Optional light.* controlled by this switch"
+                        preferred-domain="light"
+                        :fallback-entities="fallbackHaEntities"
+                        theme="dark"
+                        teleport-dropdown
+                        clearable
+                        @update:model-value="(val) => { item.controlsEntityId = val.trim() || null }"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -652,6 +855,25 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
             </div>
           </div>
         </div>
+        <!-- Drag-resize handles (right edge, bottom edge, bottom-right corner) -->
+        <div
+          v-if="!aiStore.wizardMaximized"
+          class="wiz-resize-e"
+          title="Drag to resize width"
+          @pointerdown="startWizardResize('x', $event)"
+        />
+        <div
+          v-if="!aiStore.wizardMaximized"
+          class="wiz-resize-s"
+          title="Drag to resize height"
+          @pointerdown="startWizardResize('y', $event)"
+        />
+        <div
+          v-if="!aiStore.wizardMaximized"
+          class="wiz-resize-se"
+          title="Drag to resize window"
+          @pointerdown="startWizardResize('xy', $event)"
+        />
       </div>
     </div>
   </Teleport>
@@ -670,9 +892,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .wiz-modal {
-  width: 720px;
-  max-width: 94vw;
-  max-height: 90vh;
+  position: relative;
+  width: 920px;
+  max-width: 96vw;
+  max-height: 94vh;
   background: #17182c;
   border: 1px solid #3c4270;
   border-radius: 10px;
@@ -682,6 +905,69 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+}
+
+.wiz-modal--resizing {
+  user-select: none;
+}
+
+.wiz-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wiz-icon-btn {
+  background: #252849;
+  border: 1px solid #3f4678;
+  color: #cdd6ff;
+  border-radius: 5px;
+  width: 28px;
+  height: 26px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wiz-icon-btn:hover {
+  background: #323763;
+  color: #ffffff;
+}
+
+.wiz-resize-e {
+  position: absolute;
+  top: 12px;
+  right: 0;
+  bottom: 16px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.wiz-resize-s {
+  position: absolute;
+  left: 12px;
+  right: 16px;
+  bottom: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.wiz-resize-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, #5c68a8 50%, #5c68a8 65%, transparent 65%, transparent 78%, #5c68a8 78%);
+  opacity: 0.7;
+}
+
+.wiz-resize-se:hover {
+  opacity: 1;
 }
 
 .wiz-header {
@@ -720,6 +1006,8 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .wiz-body {
+  flex: 1;
+  min-height: 0;
   padding: 18px 20px;
   overflow-y: auto;
   display: flex;
@@ -731,6 +1019,33 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.wiz-step--preview {
+  flex: 1;
+  min-height: 0;
+}
+
+.preview-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.preview-layout--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
 }
 
 .wiz-desc,
@@ -888,23 +1203,102 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .ha-bindings {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ha-bindings__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ha-bindings__meta {
+  display: flex;
+  align-items: center;
   gap: 6px;
 }
 
+.ha-live-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #2b2416;
+  border: 1px solid #7d6229;
+  color: #fde68a;
+}
+
+.ha-live-badge--live {
+  background: #143628;
+  border-color: #2c7a5b;
+  color: #86efac;
+}
+
+.ha-refresh-btn {
+  background: #222542;
+  border: 1px solid #3c4270;
+  color: #c7d4ff;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ha-refresh-btn:hover:not(:disabled) {
+  background: #2e345c;
+  color: #ffffff;
+}
+
 .binding-list {
-  max-height: 135px;
+  max-height: 390px;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.binding-card {
+  background: #1d2038;
+  border: 1px solid #323862;
+  border-radius: 7px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.binding-row {
-  display: grid;
-  grid-template-columns: 1fr 1.4fr;
+.binding-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 8px;
-  align-items: center;
+}
+
+.binding-name {
   font-size: 12px;
+  font-weight: 600;
+  color: #eef2ff;
+}
+
+.binding-type {
+  font-size: 11px;
+  color: #9cb0df;
+  white-space: nowrap;
+}
+
+.binding-sub {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+.binding-sub__label {
+  font-size: 11px;
+  color: #a6b4db;
 }
 
 .replace-opt {

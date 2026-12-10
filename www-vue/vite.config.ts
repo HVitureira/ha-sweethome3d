@@ -92,7 +92,7 @@ export default defineConfig({
             let token = req.headers['x-ha-token'] as string | undefined
             let useSSL = req.headers['x-ha-ssl'] !== 'false'
 
-            // Fallback: read from test-data/ha-config.json
+            // Fallback: read from test-data/ha-config.json or test-config.local
             if (!addr || !token) {
               const configPath = path.resolve(__dirname, '../test-data/ha-config.json')
               try {
@@ -101,6 +101,15 @@ export default defineConfig({
                 token = token || cfg.homeAssistantAccessToken
                 if (cfg.useSSL !== undefined) useSSL = cfg.useSSL
               } catch { /* no config file */ }
+            }
+            if (!addr || !token) {
+              const localOptsPath = path.resolve(__dirname, '../test-config.local')
+              try {
+                const opts = JSON.parse(fs.readFileSync(localOptsPath, 'utf-8'))
+                addr = addr || opts.homeassistant_address
+                token = token || opts.homeassistant_token
+                if (opts.use_ssl !== undefined) useSSL = Boolean(opts.use_ssl)
+              } catch { /* no test-config.local */ }
             }
 
             if (!addr || !token) {

@@ -68,7 +68,7 @@ watch(
 /* Neutralize sweethome3djs.css's universal `* { color: #404040; }` inside Vue UI roots
    (zero specificity via :where(), loaded after sweethome3djs.css, so every component
    class color still wins while children inherit properly). */
-:where(#vue-app, .ai-wizard-backdrop, .ai-drawer, .ha-confirm-backdrop) * {
+:where(#vue-app, .wiz-backdrop, .ai-drawer, .ha-confirm-backdrop) * {
   color: inherit;
 }
 </style>

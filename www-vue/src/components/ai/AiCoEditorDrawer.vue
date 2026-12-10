@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { loadCatalogIndex } from '@/ai/catalogIndex'
+import { getEntityFieldHints } from '@/ai/entityFieldHints'
 import { mapToAiUiError, type AiRecoveryActionId } from '@/ai/errors'
 import { autoPlaceHaDevicesIntoSpec } from '@/ai/haMatcher'
 import {
@@ -22,8 +23,11 @@ import {
 import { buildHomePatchMessages } from '@/ai/prompts'
 import { runWithPatchRepairLoop } from '@/ai/repairLoop'
 import { compileHomePatchToSh3d, getActiveSh3dHome } from '@/ai/sh3dCompiler'
+import EntitySelector from '@/components/common/EntitySelector.vue'
 import { normalizeHomeName, showExportNotification } from '@/composables/useUnityExport'
+import { fetchEntities, type HAEntity } from '@/services/haApiService'
 import { useAiStore } from '@/stores/aiStore'
+import { suggestSiblingMotionEntities } from '@/utils/deviceDetection'
 import AiErrorBanner from './AiErrorBanner.vue'
 import AiProgressStepper from './AiProgressStepper.vue'
 import BlueprintPreview from './BlueprintPreview.vue'
@@ -59,11 +63,111 @@ const patchedPreviewSpec = computed(() => {
   return applyHomePatchToSpec(pendingBaseSpec.value, pendingPatch.value)
 })
 
+const fallbackHaEntities = computed<HAEntity[]>(() =>
+  (aiStore.topology?.entities ?? []).map((e) => ({
+    entity_id: e.entity_id,
+    state: e.state ?? '',
+    friendly_name: e.name ?? '',
+  })),
+)
+
+interface PatchBindingTarget {
+  key: string
+  label: string
+  catalogId: string
+  op: Extract<HomePatchOp, { op: 'add_item' } | { op: 'bind_ha_entity' }>
+}
+
+const patchBindingTargets = computed<PatchBindingTarget[]>(() => {
+  if (!pendingPatch.value) return []
+  const targets: PatchBindingTarget[] = []
+  pendingPatch.value.ops.forEach((op, idx) => {
+    if (op.op === 'add_item' && op.item.catalogId.startsWith('ha_')) {
+      targets.push({
+        key: `add_${idx}_${op.item.id}`,
+        label: op.item.name || op.item.catalogId,
+        catalogId: op.item.catalogId,
+        op,
+      })
+    } else if (op.op === 'bind_ha_entity') {
+      const existing = pendingBaseSpec.value?.items.find((i) => i.id === op.itemId)
+      targets.push({
+        key: `bind_${idx}_${op.itemId}`,
+        label: existing?.name || op.itemId,
+        catalogId: existing?.catalogId ?? 'ha_sensor_temperature',
+        op,
+      })
+    }
+  })
+  return targets
+})
+
+async function onPatchEntityChange(target: PatchBindingTarget, rawValue: string) {
+  const val = rawValue.trim()
+  if (target.op.op === 'bind_ha_entity') {
+    target.op.haEntityId = val
+    return
+  }
+  target.op.item.haEntityId = val || null
+  const hints = getEntityFieldHints(target.catalogId)
+  if (hints.isMotionSensor && val) {
+    try {
+      const liveList = await fetchEntities().catch(() => fallbackHaEntities.value)
+      const siblings = suggestSiblingMotionEntities(val, liveList)
+      if (hints.isMotionLightSensor && siblings.illuminanceEntityId && !target.op.item.illuminanceEntityId) {
+        target.op.item.illuminanceEntityId = siblings.illuminanceEntityId
+      }
+      if (siblings.batteryEntityId && !target.op.item.batteryEntityId) {
+        target.op.item.batteryEntityId = siblings.batteryEntityId
+      }
+    } catch {
+      // ignore sibling auto-suggestion errors
+    }
+  }
+}
+
+// Left-edge drag resize & quick expand toggle
+const isResizingDrawer = ref(false)
+let drawerResizeCleanup: (() => void) | null = null
+
+const isDrawerExpanded = computed(() => aiStore.drawerWidth >= 600)
+
+function toggleDrawerWidthPreset() {
+  aiStore.setDrawerWidth(isDrawerExpanded.value ? 440 : 660)
+}
+
+function startDrawerResize(ev: PointerEvent) {
+  if (ev.button !== 0) return
+  ev.preventDefault()
+  const startX = ev.clientX
+  const startW = aiStore.drawerWidth
+  isResizingDrawer.value = true
+
+  const onMove = (moveEv: PointerEvent) => {
+    const delta = startX - moveEv.clientX
+    aiStore.setDrawerWidth(startW + delta)
+  }
+  const onUp = () => {
+    isResizingDrawer.value = false
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    drawerResizeCleanup = null
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+  drawerResizeCleanup = onUp
+}
+
 onMounted(() => {
   void aiStore.ensureTurnsLoaded()
 })
 
-onUnmounted(stopSelectionPolling)
+onUnmounted(() => {
+  stopSelectionPolling()
+  drawerResizeCleanup?.()
+})
 
 watch(
   () => aiStore.drawerOpen,
@@ -312,16 +416,31 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   <aside
     v-if="aiStore.drawerOpen"
     class="ai-drawer"
+    :class="{ 'ai-drawer--resizing': isResizingDrawer }"
+    :style="{ width: `min(${aiStore.drawerWidth}px, 92vw)` }"
     aria-label="AI Co-Editing Assistant"
     @keydown.stop
     @keyup.stop
   >
+    <div
+      class="drawer-resize-handle"
+      title="Drag to resize panel width"
+      @pointerdown="startDrawerResize"
+    />
     <header class="drawer-header">
       <div>
         <strong>✨ AI Co-Editor</strong>
         <span class="drawer-model">{{ aiStore.config?.effectiveModelLabel || 'Configure in Settings' }}</span>
       </div>
       <div class="drawer-header-btns">
+        <button
+          type="button"
+          :title="isDrawerExpanded ? 'Restore standard width' : 'Expand panel width'"
+          :aria-label="isDrawerExpanded ? 'Restore standard width' : 'Expand panel width'"
+          @click="toggleDrawerWidthPreset"
+        >
+          {{ isDrawerExpanded ? '⤡' : '⤢' }}
+        </button>
         <button type="button" title="Open Onboarding Wizard" @click="aiStore.openWizard()">Wizard</button>
         <button type="button" title="Close Drawer" @click="aiStore.drawerOpen = false">×</button>
       </div>
@@ -388,8 +507,30 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
           v-if="patchedPreviewSpec"
           :spec="patchedPreviewSpec"
           :patch="pendingPatch"
-          height="175px"
+          height="220px"
         />
+
+        <!-- Inline searchable HA Entity binding pickers for smart devices in this patch -->
+        <div v-if="patchBindingTargets.length > 0" class="patch-bindings">
+          <div class="patch-bindings__title">Smart Device HA Bindings</div>
+          <div v-for="target in patchBindingTargets" :key="target.key" class="patch-binding-row">
+            <div class="patch-binding-row__head">
+              <span>{{ target.label }}</span>
+              <span class="patch-binding-row__type">{{ getEntityFieldHints(target.catalogId).primaryLabel }}</span>
+            </div>
+            <EntitySelector
+              :model-value="target.op.op === 'bind_ha_entity' ? target.op.haEntityId : (target.op.item.haEntityId ?? '')"
+              :placeholder="getEntityFieldHints(target.catalogId).placeholder"
+              :preferred-domain="getEntityFieldHints(target.catalogId).preferredDomain"
+              :preferred-keywords="getEntityFieldHints(target.catalogId).preferredKeywords"
+              :fallback-entities="fallbackHaEntities"
+              theme="dark"
+              teleport-dropdown
+              clearable
+              @update:model-value="(val) => onPatchEntityChange(target, val)"
+            />
+          </div>
+        </div>
 
         <div class="patch-actions">
           <button type="button" class="btn-apply" @click="applyPendingPatch">✓ Apply Patch</button>
@@ -446,7 +587,7 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   top: 40px;
   right: 0;
   bottom: 0;
-  width: 380px;
+  width: 440px;
   max-width: 92vw;
   background: #16172a;
   border-left: 1px solid #353a66;
@@ -457,6 +598,26 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   color: #dce2ff;
   font-family: system-ui, sans-serif;
   box-shadow: -6px 0 24px rgba(0, 0, 0, 0.4);
+}
+
+.ai-drawer--resizing {
+  user-select: none;
+}
+
+.drawer-resize-handle {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 10;
+  transition: background 0.12s;
+}
+
+.drawer-resize-handle:hover,
+.ai-drawer--resizing .drawer-resize-handle {
+  background: rgba(124, 159, 255, 0.35);
 }
 
 .drawer-header {
@@ -603,6 +764,41 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .patch-actions {
   display: flex;
   gap: 8px;
+}
+
+.patch-bindings {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 4px;
+  border-top: 1px solid #2b3460;
+}
+
+.patch-bindings__title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #9cb0df;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.patch-binding-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.patch-binding-row__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+  color: #e4e9ff;
+}
+
+.patch-binding-row__type {
+  color: #96a8d6;
+  font-size: 10px;
 }
 
 .btn-apply {
