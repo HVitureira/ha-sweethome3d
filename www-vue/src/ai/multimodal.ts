@@ -24,6 +24,7 @@ import { mapToAiUiError } from './errors'
 import { autoPlaceHaDevicesIntoSpec, type HaTopology } from './haMatcher'
 import { HOME_SPEC_JSON_SCHEMA, type HomeSpec } from './homeSpec'
 import { AiClientError, type LlmMessage } from './llmService'
+import { filterTopologyBySelectedAreas, HOMESPEC_JSON_EXAMPLE } from './prompts'
 import { runWithSpecRepairLoop, type StreamRunner } from './repairLoop'
 
 export type MultimodalImageMode = 'floorplan' | 'room_photo'
@@ -103,6 +104,7 @@ export async function runTwoStageVisionPipeline(params: {
   userNotes?: string
   catalog: CatalogIndex
   topology?: HaTopology | null
+  selectedAreaIds?: string[]
   visionSupported?: boolean
   sessionId?: string
   signal?: AbortSignal
@@ -119,9 +121,16 @@ export async function runTwoStageVisionPipeline(params: {
     )
   }
 
+  const scopedTopology = filterTopologyBySelectedAreas(params.topology, params.selectedAreaIds)
+
   const scaleHint = params.scaleAnchor?.trim()
     ? `KNOWN SCALE ANCHOR: ${params.scaleAnchor.trim()} (scale all walls proportionally to match this exact measurement).`
     : 'No explicit scale anchor provided — infer realistic standard room dimensions in meters (e.g., doorways ~0.9m, bedrooms ~3.5x3.5m, living room ~4.5x4m).'
+
+  const areaLabelHint =
+    scopedTopology?.ok && scopedTopology.areas.length > 0
+      ? `PREFERRED ROOM LABELS (match these Home Assistant area names when visible so Stage 2 links devices accurately): ${scopedTopology.areas.map((a) => `${a.name} (haAreaId="${a.area_id}")`).join(', ')}.`
+      : ''
 
   const modePrompt =
     params.mode === 'floorplan'
@@ -130,12 +139,19 @@ export async function runTwoStageVisionPipeline(params: {
           'Trace every visible exterior and interior wall, enclosed room polygon, and door/window opening from the uploaded floor plan or hand-drawn sketch.',
           'Return a HomeSpec JSON with accurate walls, rooms, and openings (using eTeks#frontDoor, eTeks#door, eTeks#window85x163, eTeks#doubleWindow126x163). Keep "items" empty or include only major built-in furniture; smart devices will be placed in Stage 2.',
           scaleHint,
-        ].join('\n')
+          areaLabelHint,
+        ]
+          .filter(Boolean)
+          .join('\n')
       : [
           'STAGE 1 — SINGLE ROOM PHOTO FURNISHING.',
           'The uploaded image is a room photograph (not a metric architectural plan). Estimate a plausible single rectangular room enclosing the visible space and place matching catalog furniture + visible smart devices.',
+          'Keep elevation + height <= wallHeight (ha_light_bulb at 2.25m, ha_light_ceiling at 2.40m). Orient wall-mounted devices inward (North=0, East=90, South=180, West=270).',
           scaleHint,
-        ].join('\n')
+          areaLabelHint,
+        ]
+          .filter(Boolean)
+          .join('\n')
 
   const extraNotes = params.userNotes?.trim() ? `\nUSER NOTES: ${params.userNotes.trim()}` : ''
   const messages: LlmMessage[] = [
@@ -143,9 +159,11 @@ export async function runTwoStageVisionPipeline(params: {
       role: 'system',
       content: [
         'You are a computer-vision architectural draftsman for HASweetHome3D.',
-        'Coordinate contract: meters, origin (0,0) top-left, +x East, +y South, clockwise angleDeg.',
+        'Coordinate contract: meters, origin (0,0) top-left, +x East, +y South, clockwise angleDeg (North wall -> 0, East -> 90, South -> 180, West -> 270). Bottom-origin elevation: elevation + height <= wallHeight.',
         modePrompt,
-        params.mode === 'room_photo' ? params.catalog.toCompactPromptTable() : '',
+        params.mode === 'floorplan'
+          ? HOMESPEC_JSON_EXAMPLE
+          : params.catalog.toCompactPromptTable({ includeOpenings: false }),
         'Return ONLY raw valid HomeSpec JSON.',
       ]
         .filter(Boolean)
@@ -163,7 +181,7 @@ export async function runTwoStageVisionPipeline(params: {
   params.onStage?.({ stage: 'vision_geometry', detail: 'Analyzing floor plan geometry (Stage 1/2)…' })
 
   const validHaEntityIds =
-    params.topology?.ok ? new Set(params.topology.entities.map((e) => e.entity_id)) : null
+    scopedTopology?.ok ? new Set(scopedTopology.entities.map((e) => e.entity_id)) : null
 
   const stage1 = await runWithSpecRepairLoop({
     initialMessages: messages,
@@ -192,9 +210,11 @@ export async function runTwoStageVisionPipeline(params: {
     ...stage1.data,
     items: [...stage1.data.items],
   }
-  if (params.topology?.ok && params.topology.entities.length > 0) {
+  if (scopedTopology?.ok && scopedTopology.entities.length > 0) {
     params.onStage?.({ stage: 'populating_ha', detail: 'Linking Home Assistant devices (Stage 2/2)…' })
-    const placedHa = autoPlaceHaDevicesIntoSpec(spec, params.topology)
+    const placedHa = autoPlaceHaDevicesIntoSpec(spec, scopedTopology, {
+      skipUnassigned: params.mode === 'room_photo',
+    })
     spec.items.push(...placedHa)
   }
 

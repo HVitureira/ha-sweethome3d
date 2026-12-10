@@ -24,8 +24,6 @@ options:
   llm_api_key: ""
   llm_model: ""
   llm_base_url: ""
-  mcp_enabled: false
-  mcp_token: ""
 schema:
   php_max_execution_time: int(30,3600)?
   php_memory_limit: str?
@@ -38,12 +36,6 @@ schema:
   llm_api_key: password?
   llm_model: str?
   llm_base_url: str?
-  mcp_enabled: bool?
-  mcp_token: password?
-ports:
-  8100/tcp: null
-ports_description:
-  8100/tcp: "Optional MCP server port for external AI tools (disabled by default; leave blank unless using MCP)"
 panel_icon: hasweethome3d:logo
 panel_title: HASweetHome3D
 panel_admin: false

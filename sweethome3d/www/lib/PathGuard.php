@@ -138,7 +138,7 @@ function path_guard_resolve_home_file(string $homeId, string $suffix = '.sh3x', 
 }
 
 /**
- * Internal helper for homeSnapshot.php / mcp.php to resolve $dataDir/.snapshots/<homeId>.
+ * Internal helper for homeSnapshot.php to resolve $dataDir/.snapshots/<homeId>.
  */
 function path_guard_snapshots_dir(string $homeId, bool $create = false): string
 {

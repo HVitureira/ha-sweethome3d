@@ -58,7 +58,7 @@ ha-sweethome3d/
 │   │   ├── components/ai/    # AI Onboarding Wizard, Co-Editor Drawer, Settings, BlueprintPreview, ProgressStepper & ErrorBanner
 │   │   ├── composables/      # Shared useUnityExport, useFurnitureDialog
 │   │   └── stores/           # aiStore, furnitureStore, settingsStore
-│   ├── devAiMiddleware.ts    # Vite dev middleware emulating llmConfig/llmStream/haRegistry/homeSnapshot/llms.txt
+│   ├── devAiMiddleware.ts    # Vite dev middleware emulating llmConfig/llmStream/haRegistry/homeSnapshot
 │   ├── tests/                # Vitest unit & contract suites
 │   ├── dist/                 # Build output (generated)
 │   └── package.json
@@ -71,13 +71,11 @@ ha-sweethome3d/
 │   │   ├── llmConfig.php     # Dual-source AI config, noise-filtered /models & live test probe
 │   │   ├── llmStream.php     # SSE streaming proxy + BM25 large-home tool loop
 │   │   ├── homeSnapshot.php  # Rolling pre-apply .sh3x safety snapshots
-│   │   ├── mcp.php           # Opt-in isolated :8100 MCP Streamable HTTP server
-│   │   ├── llms.php          # /llms.txt agent discovery guide
 │   │   ├── unity-visualizer/ # ← Unity WebGL files baked into Docker image (see below)
-│   │   └── lib/              # SweetHome3D JS + PHP libraries (PathGuard, LlmClient, LlmConfigStore, LovelaceWs, ToolSearch, HomeSpecSh3x)
+│   │   └── lib/              # SweetHome3D JS + PHP libraries (PathGuard, LlmClient, LlmConfigStore, LovelaceWs, ToolSearch)
 │   ├── Dockerfile            # Build context is ./sweethome3d — cannot reach unity-build/
 │   ├── config.yaml           # HA addon manifest
-│   └── rootfs/               # Container filesystem (nginx :8099 + isolated :8100, PHP 8.2-FPM, init scripts)
+│   └── rootfs/               # Container filesystem (Ingress-only nginx :8099, PHP 8.2-FPM, init scripts)
 ├── unity-build/              # Unity WebGL output target (dev server reads from here)
 ├── test-data/                # Local test files (.sh3x homes, device JSONs)
 ├── test-config.example       # Example addon options
@@ -164,11 +162,10 @@ docker-compose up --build
 # 1. Create local config from example
 cp test-config.example test-config.local
 
-# 2. Edit test-config.local with your HA credentials (and optional llm_* / mcp_* options):
+# 2. Edit test-config.local with your HA credentials (and optional llm_* options):
 #    "homeassistant_address": "192.168.1.100:8123"
 #    "homeassistant_token": "YOUR_LONG_LIVED_TOKEN"
 #    "llm_provider": "openrouter", "llm_api_key": "sk-or-...", "llm_model": ""
-#    "mcp_enabled": false, "mcp_token": ""
 
 # 3. Sync Unity build to Docker folder (see above)
 

@@ -16,6 +16,39 @@ class ToolSearch
 {
     public const LARGE_HOME_ENTITY_THRESHOLD = 250;
 
+    private const SUPPORTED_DOMAINS = ['light', 'switch', 'climate', 'sensor', 'binary_sensor'];
+
+    private const DIAGNOSTIC_DEVICE_CLASSES = [
+        'battery',
+        'signal_strength',
+        'voltage',
+        'timestamp',
+        'duration',
+        'data_size',
+        'frequency',
+        'power_factor',
+        'update',
+        'connectivity',
+        'problem',
+        'tamper',
+    ];
+
+    private static function isAuthorableEntity(array $entity): bool
+    {
+        $domain = strtolower((string)($entity['domain'] ?? ''));
+        if ($domain === '' && isset($entity['entity_id']) && str_contains((string)$entity['entity_id'], '.')) {
+            $domain = strtolower(explode('.', (string)$entity['entity_id'], 2)[0]);
+        }
+        if (!in_array($domain, self::SUPPORTED_DOMAINS, true)) {
+            return false;
+        }
+        $dc = strtolower((string)($entity['device_class'] ?? ''));
+        if ($dc !== '' && in_array($dc, self::DIAGNOSTIC_DEVICE_CLASSES, true)) {
+            return false;
+        }
+        return true;
+    }
+
     private array $topology;
     private array $catalogItems;
 
@@ -58,14 +91,17 @@ class ToolSearch
             if ($id === '') {
                 continue;
             }
+            if (preg_match('/^eTeks#.*lightsource$/i', $id) === 1) {
+                continue;
+            }
             $items[] = [
                 'catalogId' => $id,
                 'name' => (string)($raw["name#{$i}"] ?? $id),
                 'category' => (string)($raw["category#{$i}"] ?? 'Miscellaneous'),
-                'widthCm' => (float)($raw["width#{$i}"] ?? 50),
-                'depthCm' => (float)($raw["depth#{$i}"] ?? 50),
-                'heightCm' => (float)($raw["height#{$i}"] ?? 50),
-                'elevationCm' => isset($raw["elevation#{$i}"]) ? (float)$raw["elevation#{$i}"] : 0.0,
+                'widthM' => round(((float)($raw["width#{$i}"] ?? 50)) / 100.0, 3),
+                'depthM' => round(((float)($raw["depth#{$i}"] ?? 50)) / 100.0, 3),
+                'heightM' => round(((float)($raw["height#{$i}"] ?? 50)) / 100.0, 3),
+                'elevationM' => round((isset($raw["elevation#{$i}"]) ? (float)$raw["elevation#{$i}"] : 0.0) / 100.0, 3),
                 'doorOrWindow' => ($raw["doorOrWindow#{$i}"] ?? 'false') === 'true',
                 'isSmartDevice' => str_starts_with($id, 'ha_'),
             ];
@@ -155,6 +191,9 @@ class ToolSearch
     {
         $counts = [];
         foreach (($this->topology['entities'] ?? []) as $e) {
+            if (!is_array($e) || !self::isAuthorableEntity($e)) {
+                continue;
+            }
             $aid = $e['area_id'] ?? '__unassigned__';
             $counts[$aid] = ($counts[$aid] ?? 0) + 1;
         }
@@ -184,6 +223,9 @@ class ToolSearch
 
         $candidates = [];
         foreach (($this->topology['entities'] ?? []) as $e) {
+            if (!is_array($e) || !self::isAuthorableEntity($e)) {
+                continue;
+            }
             if ($areaFilter !== null && strtolower((string)($e['area_id'] ?? '')) !== $areaFilter) {
                 continue;
             }
@@ -246,7 +288,7 @@ class ToolSearch
         $aid = $matchedArea['area_id'];
         $entities = array_values(array_filter(
             $this->topology['entities'] ?? [],
-            static fn($e) => ($e['area_id'] ?? null) === $aid
+            static fn($e) => is_array($e) && self::isAuthorableEntity($e) && ($e['area_id'] ?? null) === $aid
         ));
         return [
             'found' => true,

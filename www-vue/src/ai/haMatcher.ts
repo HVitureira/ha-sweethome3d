@@ -94,13 +94,41 @@ const DEFAULT_DEVICE_ELEVATIONS: Record<string, number> = {
   ha_sensor_motion: 2.2,
   ha_sensor_light: 1.5,
   ha_sensor_motion_light: 2.2,
-  ha_light_bulb: 2.45,
+  ha_light_bulb: 2.25,
   ha_light_dimmer: 1.2,
-  ha_light_ceiling: 2.45,
+  ha_light_ceiling: 2.4,
   ha_switch_plug: 0.5,
   ha_switch_regular: 1.2,
   ha_switch_pressure: 1.2,
   ha_climate_ac: 2.1,
+}
+
+const DEFAULT_DEVICE_HEIGHTS: Record<string, number> = {
+  ha_sensor_temperature: 0.05,
+  ha_sensor_humidity: 0.05,
+  ha_sensor_temp_humidity: 0.05,
+  ha_sensor_motion: 0.05,
+  ha_sensor_light: 0.01,
+  ha_sensor_motion_light: 0.05,
+  ha_light_bulb: 0.12,
+  ha_light_dimmer: 0.01,
+  ha_light_ceiling: 0.015,
+  ha_switch_plug: 0.08,
+  ha_switch_regular: 0.07,
+  ha_switch_pressure: 0.07,
+  ha_climate_ac: 0.3,
+}
+
+const CEILING_CLEARANCE_M: Record<string, number> = {
+  ha_light_bulb: 0.08,
+  ha_light_ceiling: 0.05,
+}
+
+function clampDeviceElevationForCeiling(catalogId: string, rawElevationM: number, wallHeightM: number): number {
+  const heightM = DEFAULT_DEVICE_HEIGHTS[catalogId] ?? 0.05
+  const marginM = CEILING_CLEARANCE_M[catalogId] ?? 0
+  const maxAllowed = Math.max(0, Math.round((wallHeightM - heightM - marginM) * 1000) / 1000)
+  return Math.round(Math.max(0, Math.min(maxAllowed, rawElevationM)) * 1000) / 1000
 }
 
 function normLabel(s: string): string {
@@ -392,11 +420,22 @@ function getRoomCentroid(room: HomeRoomSpec): { x: number; y: number; minX: numb
   }
 }
 
+export interface AutoPlaceHaOptions {
+  /** Restrict placement to these HA area IDs (devices in other areas or unassigned are skipped). */
+  allowedAreaIds?: Set<string> | string[]
+  /** When true, unassigned devices (area_id == null) are not dropped into rooms[0]. */
+  skipUnassigned?: boolean
+}
+
 /**
  * Deterministically bind / place unplaced HA smart devices into matching rooms
  * of an existing HomeSpec (powers both "Auto-Link My HA Devices" and Stage 2 Vision).
  */
-export function autoPlaceHaDevicesIntoSpec(spec: HomeSpec, topology: HaTopology): HomeItemSpec[] {
+export function autoPlaceHaDevicesIntoSpec(
+  spec: HomeSpec,
+  topology: HaTopology,
+  options?: AutoPlaceHaOptions,
+): HomeItemSpec[] {
   const alreadyBound = new Set(
     spec.items.map((i) => i.haEntityId).filter((id): id is string => Boolean(id)),
   )
@@ -407,6 +446,14 @@ export function autoPlaceHaDevicesIntoSpec(spec: HomeSpec, topology: HaTopology)
     if (room) roomByAreaId.set(m.areaId, room)
   }
 
+  const allowedSet =
+    options?.allowedAreaIds instanceof Set
+      ? options.allowedAreaIds
+      : Array.isArray(options?.allowedAreaIds) && options.allowedAreaIds.length > 0
+        ? new Set(options.allowedAreaIds)
+        : null
+
+  const wallHeight = spec.wallHeight ?? 2.5
   const devices = groupTopologyDevices(topology)
   const created: HomeItemSpec[] = []
   const perRoomCounter = new Map<string, number>()
@@ -415,14 +462,24 @@ export function autoPlaceHaDevicesIntoSpec(spec: HomeSpec, topology: HaTopology)
     if (alreadyBound.has(dev.primaryEntityId)) continue
     if (dev.siblingEntityIds.some((sid) => alreadyBound.has(sid))) continue
 
-    const targetRoom = (dev.areaId ? roomByAreaId.get(dev.areaId) : undefined) ?? spec.rooms[0]
+    if (allowedSet && allowedSet.size > 0) {
+      if (!dev.areaId || !allowedSet.has(dev.areaId)) continue
+    }
+
+    let targetRoom: HomeRoomSpec | undefined
+    if (dev.areaId) {
+      // Never dump devices from an explicit unmatched HA area (e.g., garage) into rooms[0]
+      targetRoom = roomByAreaId.get(dev.areaId)
+    } else if (!options?.skipUnassigned) {
+      targetRoom = spec.rooms[0]
+    }
     if (!targetRoom) continue
 
     const box = getRoomCentroid(targetRoom)
     const idx = perRoomCounter.get(targetRoom.id) ?? 0
     perRoomCounter.set(targetRoom.id, idx + 1)
 
-    // Distribute smart devices cleanly: ceiling lights near center, wall devices near north/west walls
+    // Distribute smart devices cleanly: ceiling lights near center, wall devices near north wall facing South (inward, angleDeg=0)
     let x = box.x
     let y = box.y
     if (dev.catalogId === 'ha_light_ceiling' || dev.catalogId === 'ha_light_bulb') {
@@ -434,13 +491,15 @@ export function autoPlaceHaDevicesIntoSpec(spec: HomeSpec, topology: HaTopology)
       y = box.minY + 0.18
     }
 
+    const safeElevation = clampDeviceElevationForCeiling(dev.catalogId, dev.defaultElevationM, wallHeight)
+
     created.push({
       id: `ha_auto_${created.length + 1}`,
       catalogId: dev.catalogId,
       name: dev.name,
       x: Math.round(x * 100) / 100,
       y: Math.round(y * 100) / 100,
-      elevation: dev.defaultElevationM,
+      elevation: safeElevation,
       angleDeg: 0,
       roomId: targetRoom.id,
       haEntityId: dev.primaryEntityId,

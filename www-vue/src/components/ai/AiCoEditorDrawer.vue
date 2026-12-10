@@ -20,7 +20,7 @@ import {
   restoreHomeSnapshot,
   saveLlmConfig,
 } from '@/ai/llmService'
-import { buildHomePatchMessages } from '@/ai/prompts'
+import { buildHomePatchMessages, type CoEditorTurnSummary, type SelectedItemContext } from '@/ai/prompts'
 import { runWithPatchRepairLoop } from '@/ai/repairLoop'
 import { compileHomePatchToSh3d, getActiveSh3dHome } from '@/ai/sh3dCompiler'
 import EntitySelector from '@/components/common/EntitySelector.vue'
@@ -42,13 +42,41 @@ const showSnapshots = ref(false)
 const restoringSnap = ref(false)
 
 const selectedNames = ref<string[]>([])
+const selectedContexts = ref<SelectedItemContext[]>([])
 let selectionPollId: ReturnType<typeof setInterval> | null = null
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000
+}
 
 function refreshSelectedNames() {
   const home = getActiveSh3dHome(window.application)
-  selectedNames.value = (home?.getSelectedItems?.() ?? [])
+  const items = home?.getSelectedItems?.() ?? []
+  selectedNames.value = items
     .map((i) => i.getName?.() || i.getCatalogId?.() || 'Item')
     .filter(Boolean)
+  selectedContexts.value = items.map((i, idx) => {
+    const piece = i as SH3DFurniture
+    const id =
+      piece.getProperty?.('aiItemId') ||
+      piece.getId?.() ||
+      piece.getName?.() ||
+      `selected_${idx + 1}`
+    const catalogId =
+      piece.getCatalogId?.() ||
+      piece.getProperty?.('catalogId') ||
+      piece.properties?.catalogId ||
+      ''
+    return {
+      id,
+      name: piece.getName?.() || catalogId || 'Item',
+      catalogId,
+      x: round3((piece.getX?.() ?? 0) / 100),
+      y: round3((piece.getY?.() ?? 0) / 100),
+      elevation: round3((piece.getElevation?.() ?? 0) / 100),
+      haEntityId: piece.getProperty?.('haEntityId') ?? piece.properties?.haEntityId ?? null,
+    }
+  })
 }
 
 function stopSelectionPolling() {
@@ -240,15 +268,36 @@ async function submitPatchRequest() {
     const currentSpec = extractHomeSpecFromLiveHome(home)
     pendingBaseSpec.value = currentSpec
 
+    const anonymize = Boolean(aiStore.config?.anonymizeLabels && aiStore.config?.provider !== 'ollama' && aiStore.config?.provider !== 'home_assistant')
+    const activePreset = aiStore.config?.presets?.find((p) => p.id === aiStore.config?.provider)
+    const isOpenAiCompat = activePreset?.adapter === 'openai_compat'
+    const enableTools = !anonymize && isOpenAiCompat && (aiStore.topology?.entities.length ?? 0) > 250
+
+    const recentTurns: CoEditorTurnSummary[] = aiStore.turns.slice(-4).map((t) => ({
+      role: t.role,
+      text: t.text,
+      opTargets: t.patch?.ops.map((op) => {
+        if ('item' in op && op.item && 'id' in op.item && op.item.id) return `${op.op}:${op.item.id}`
+        if ('room' in op && op.room && 'id' in op.room && op.room.id) return `${op.op}:${op.room.id}`
+        if ('wall' in op && op.wall && 'id' in op.wall && op.wall.id) return `${op.op}:${op.wall.id}`
+        if ('opening' in op && op.opening && 'id' in op.opening && op.opening.id) return `${op.op}:${op.opening.id}`
+        if ('itemId' in op) return `${op.op}:${op.itemId}`
+        if ('id' in op) return `${op.op}:${op.id}`
+        return op.op
+      }),
+    }))
+
     let messages = buildHomePatchMessages({
       userInstruction: text,
       currentSpec,
       selectedItemNames: selectedNames.value,
+      selectedItems: selectedContexts.value,
+      recentTurns,
       catalog,
       topology: aiStore.topology,
+      toolsEnabled: enableTools,
     })
 
-    const anonymize = Boolean(aiStore.config?.anonymizeLabels && aiStore.config?.provider !== 'ollama' && aiStore.config?.provider !== 'home_assistant')
     const anonymizer = anonymize
       ? createLabelAnonymizer([
           ...currentSpec.rooms.map((r) => r.name),
@@ -271,7 +320,7 @@ async function submitPatchRequest() {
       responseSchema: HOME_PATCH_JSON_SCHEMA,
       validateOpts: { catalog, validHaEntityIds: anonymizer ? null : validHaEntityIds },
       sessionId: aiStore.sessionId,
-      enableTools: !anonymizer && (aiStore.topology?.entities.length ?? 0) > 250,
+      enableTools,
       signal,
       onDelta: () => aiStore.noteTokenDelta(),
       onStage: (s, attempt) => {

@@ -329,26 +329,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         (eff.provider !== 'openai_compatible' || Boolean(eff.baseUrl)),
       capabilities: eff.capabilities ?? {},
       presets: PRESETS,
-      mcp: {
-        enabled: false,
-        port: 8100,
-        endpoint: '/mcp',
-        hasToken: false,
-        tokenSource: 'none',
-        maskedToken: '',
-      },
     }
   }
 
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const urlPath = (req.url ?? '').split('?')[0]
-
-    // --- /llms.txt ---
-    if (urlPath === '/llms.txt') {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-      res.end('# HASweetHome3D — Dev /llms.txt\nCoordinate contract: meters, +x East, +y South, clockwise angleDeg.\n')
-      return
-    }
 
     // --- homeSnapshot.php ---
     if (urlPath === '/homeSnapshot.php') {
@@ -548,10 +533,6 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           }
           fs.writeFileSync(devCfgPath, JSON.stringify(nextCfg, null, 2))
           res.end(JSON.stringify({ ok: true, config: toPublicConfig(loadEffective()) }))
-          return
-        }
-        if (action === 'mcp_snippet') {
-          res.end(JSON.stringify({ ok: true, enabled: false, snippets: null }))
           return
         }
 

@@ -25,13 +25,15 @@
 
 ## Valid Categories & Typical Dimensions
 
+> **Ceiling Headroom Invariant:** SweetHome3D uses bottom-origin vertical spans `[elevation, elevation + height]` against the default `250 cm` (`2.50 m`) wall/ceiling height. Every catalog item MUST satisfy `elevation + height <= 250 cm` (leave ~8–13 cm clearance for ceiling lights so Unity's `Point` light at `y = elevation` does not clip the ceiling plane).
+
 | Category | Typical Devices | Size (W×D×H cm) | Elevation (cm) |
 | :--- | :--- | :--- | :--- |
-| `Smart Sensors` | temperature, humidity, CO2 | 5×5×5 to 6×6×8 | 100–220 |
-| `Smart Lights` | bulbs, strips, ceiling | 3–30 wide | 0–260 |
+| `Smart Sensors` | temperature, humidity, motion, light | 5×5×1 to 6×6×8 | 100–220 |
+| `Smart Lights` | bulbs (`225 cm`), ceiling (`240 cm`), dimmers (`120 cm`) | 3–30 wide | 0–240 (`elev + height <= 250`) |
 | `Smart Switches` | wall switches, plugs | 5–8 wide, 1–8 high | 50–130 |
-| `Smart Thermostats` | thermostats, HVAC controls | 8–12 | 120–150 |
-| `Smart Cameras` | security cameras | 4–10 | 200–260 |
+| `Smart Thermostats` | thermostats (`120–150 cm`), split AC (`210 cm`) | 8–80 wide | 120–210 (`elev + height <= 250`) |
+| `Smart Cameras` | security cameras | 4–10 | 200–235 (`elev + height <= 250`) |
 
 ## Meshy.ai Suggested Prompts
 
@@ -56,9 +58,9 @@
 | #107 | `ha_light_bulb` | Smart Light Bulb | Cube |
 | #108 | `ha_light_dimmer` | Smart Dimmer | Cube |
 | #109 | `ha_switch_plug` | Smart Plug | Cube |
-| #110 | `ha_switch_pressure` | Pressure-Sensitive Switch | Cube |
-| #111 | `ha_switch_regular` | Wall Switch | Cube |
-| #112 | `ha_light_ceiling` | Ceiling Light | Cube |
+| #110 | `ha_switch_regular` | Wall Switch (Regular) | Cube |
+| #111 | `ha_switch_pressure` | Wall Switch (Pressure/Dimmer) | Cube |
+| #112 | `ha_light_ceiling` | Smart Ceiling Light | Cube |
 | #103 | `ha_sensor_temp_humidity` | Temperature & Humidity Sensor | Meshy.ai |
 | #113 | `ha_climate_ac` | Smart Air Conditioner | Meshy.ai (3-mat) |
 

@@ -46,11 +46,7 @@ describe('devAiMiddleware live HTTP parity tests', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   })
 
-  it('serves /llms.txt and dev sample /haRegistry.php cleanly', async () => {
-    const llms = await fetch(`${baseUrl}/llms.txt`)
-    expect(llms.status).toBe(200)
-    expect(await llms.text()).toContain('Coordinate contract')
-
+  it('serves dev sample /haRegistry.php cleanly', async () => {
     const topoRes = await fetch(`${baseUrl}/haRegistry.php`)
     expect(topoRes.status).toBe(200)
     const topo = await topoRes.json()

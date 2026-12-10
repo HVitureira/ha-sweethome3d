@@ -23,12 +23,17 @@ export interface CatalogEntry {
   creator?: string
 }
 
+export interface CompactPromptTableOptions {
+  includeOpenings?: boolean
+  includeDecorativeFurniture?: boolean
+}
+
 export interface CatalogIndex {
   entries: CatalogEntry[]
   byId: Map<string, CatalogEntry>
   resolveId(rawIdOrAlias: string): string | null
   get(catalogId: string): CatalogEntry | undefined
-  toCompactPromptTable(): string
+  toCompactPromptTable(opts?: CompactPromptTableOptions): string
 }
 
 const STATIC_ALIASES: Record<string, string> = {
@@ -129,8 +134,30 @@ function normalizeKey(s: string): string {
     .replace(/^_+|_+$/g, '')
 }
 
+const SMART_DEVICE_PROMPT_META: Record<string, { zone: string; bindings: string }> = {
+  ha_light_bulb: { zone: 'ceiling', bindings: 'haEntityId' },
+  ha_light_ceiling: { zone: 'ceiling', bindings: 'haEntityId' },
+  ha_light_dimmer: { zone: 'wall-mid', bindings: 'haEntityId' },
+  ha_sensor_motion: { zone: 'wall-high', bindings: 'haEntityId,batteryEntityId' },
+  ha_sensor_motion_light: { zone: 'wall-high', bindings: 'haEntityId,illuminanceEntityId,batteryEntityId' },
+  ha_sensor_temperature: { zone: 'wall-mid', bindings: 'haEntityId' },
+  ha_sensor_humidity: { zone: 'wall-mid', bindings: 'haEntityId' },
+  ha_sensor_temp_humidity: { zone: 'wall-mid', bindings: 'haEntityId' },
+  ha_sensor_light: { zone: 'wall-mid', bindings: 'haEntityId' },
+  ha_switch_plug: { zone: 'wall-low', bindings: 'haEntityId' },
+  ha_switch_regular: { zone: 'wall-mid', bindings: 'haEntityId,controlsEntityId,switchType' },
+  ha_switch_pressure: { zone: 'wall-mid', bindings: 'haEntityId,controlsEntityId,switchType' },
+  ha_climate_ac: { zone: 'wall-high', bindings: 'haEntityId' },
+}
+
+const INVISIBLE_SH3D_LIGHT_SOURCE_RE = /^eTeks#.*lightsource$/i
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000
 }
 
 /**
@@ -169,7 +196,7 @@ export function buildCatalogIndexFromJson(raw: Record<string, string>): CatalogI
       category,
       widthM: round2((Number.isFinite(widthCm) ? widthCm : 50) / 100),
       depthM: round2((Number.isFinite(depthCm) ? depthCm : 50) / 100),
-      heightM: round2((Number.isFinite(heightCm) ? heightCm : 50) / 100),
+      heightM: round3((Number.isFinite(heightCm) ? heightCm : 50) / 100),
       elevationM: round2((Number.isFinite(elevCm) ? elevCm : 0) / 100),
       doorOrWindow,
       isSmartDevice: catalogId.startsWith('ha_') || creator === 'HA' || category.toLowerCase().includes('smart'),
@@ -205,7 +232,7 @@ export function buildCatalogIndexFromRuntime(catalog: SH3DFurnitureCatalog | nul
         category: catName,
         widthM: round2((piece.getWidth?.() ?? 50) / 100),
         depthM: round2((piece.getDepth?.() ?? 50) / 100),
-        heightM: round2((piece.getHeight?.() ?? 50) / 100),
+        heightM: round3((piece.getHeight?.() ?? 50) / 100),
         elevationM: round2((piece.getElevation?.() ?? 0) / 100),
         doorOrWindow: Boolean(piece.isDoorOrWindow?.()),
         isSmartDevice: catalogId.startsWith('ha_') || creator === 'HA' || catName.toLowerCase().includes('smart'),
@@ -265,26 +292,60 @@ export function createCatalogIndex(entries: CatalogEntry[]): CatalogIndex {
     return null
   }
 
-  function toCompactPromptTable(): string {
-    const byCat = new Map<string, CatalogEntry[]>()
-    for (const e of entries) {
-      const arr = byCat.get(e.category) ?? []
-      arr.push(e)
-      byCat.set(e.category, arr)
+  function toCompactPromptTable(opts?: CompactPromptTableOptions): string {
+    const includeOpenings = opts?.includeOpenings !== false
+    const includeFurniture = opts?.includeDecorativeFurniture !== false
+
+    const smartDevices = entries.filter((e) => e.isSmartDevice)
+    const openings = entries.filter((e) => !e.isSmartDevice && e.doorOrWindow)
+    const furniture = entries.filter(
+      (e) => !e.isSmartDevice && !e.doorOrWindow && !INVISIBLE_SH3D_LIGHT_SOURCE_RE.test(e.catalogId),
+    )
+
+    const lines: string[] = []
+
+    if (smartDevices.length > 0) {
+      lines.push('SMART HOME DEVICES (ha_* — exported to Unity 3D & bound to HA; use in "items[]"):')
+      for (const e of smartDevices) {
+        const meta = SMART_DEVICE_PROMPT_META[e.catalogId] ?? { zone: 'wall-mid', bindings: 'haEntityId' }
+        lines.push(
+          `- ${e.catalogId} | ${e.name} | ${e.widthM}x${e.depthM}x${e.heightM}m | elev=${e.elevationM}m | zone=${meta.zone} | keys=${meta.bindings}`,
+        )
+      }
     }
 
-    const lines: string[] = [
-      'CATALOG (id | name | WxDxH m | elev m):',
-    ]
-    for (const [cat, list] of byCat.entries()) {
-      const itemsStr = list
+    if (includeOpenings && openings.length > 0) {
+      lines.push('')
+      lines.push('OPENINGS (use ONLY in "openings[]" with wallId + offset in [0.1..0.9]):')
+      const openingsStr = openings
         .map((e) => {
           const elevPart = e.elevationM > 0 ? `@${e.elevationM}` : ''
           return `${e.catalogId}(${e.name},${e.widthM}x${e.depthM}x${e.heightM}${elevPart})`
         })
         .join('; ')
-      lines.push(`[${cat}] ${itemsStr}`)
+      lines.push(openingsStr)
     }
+
+    if (includeFurniture && furniture.length > 0) {
+      lines.push('')
+      lines.push('FURNITURE (decorative only in "items[]", elevation=0 unless wall/table-mounted):')
+      const byCat = new Map<string, CatalogEntry[]>()
+      for (const e of furniture) {
+        const arr = byCat.get(e.category) ?? []
+        arr.push(e)
+        byCat.set(e.category, arr)
+      }
+      for (const [cat, list] of byCat.entries()) {
+        const itemsStr = list
+          .map((e) => {
+            const elevPart = e.elevationM > 0 ? `@${e.elevationM}` : ''
+            return `${e.catalogId}(${e.name},${e.widthM}x${e.depthM}x${e.heightM}${elevPart})`
+          })
+          .join('; ')
+        lines.push(`[${cat}] ${itemsStr}`)
+      }
+    }
+
     return lines.join('\n')
   }
 

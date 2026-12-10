@@ -671,6 +671,10 @@ export function compileHomePatchToSh3d(
             depth: piece.getDepth?.(),
             height: piece.getHeight?.(),
             haEntityId: piece.getProperty?.('haEntityId') ?? null,
+            illuminanceEntityId: piece.getProperty?.('illuminanceEntityId') ?? null,
+            batteryEntityId: piece.getProperty?.('batteryEntityId') ?? null,
+            controlsEntityId: piece.getProperty?.('controlsEntityId') ?? null,
+            switchType: piece.getProperty?.('switchType') ?? null,
           }
           const applyNew = () => {
             if (typeof op.item.name === 'string') piece.setName?.(op.item.name)
@@ -681,7 +685,11 @@ export function compileHomePatchToSh3d(
             if (typeof op.item.width === 'number' && op.item.width > 0) piece.setWidth?.(op.item.width * SCALE)
             if (typeof op.item.depth === 'number' && op.item.depth > 0) piece.setDepth?.(op.item.depth * SCALE)
             if (typeof op.item.height === 'number' && op.item.height > 0) piece.setHeight?.(op.item.height * SCALE)
-            if (typeof op.item.haEntityId === 'string') piece.setProperty?.('haEntityId', op.item.haEntityId)
+            if (op.item.haEntityId !== undefined) piece.setProperty?.('haEntityId', op.item.haEntityId)
+            if (op.item.illuminanceEntityId !== undefined) piece.setProperty?.('illuminanceEntityId', op.item.illuminanceEntityId)
+            if (op.item.batteryEntityId !== undefined) piece.setProperty?.('batteryEntityId', op.item.batteryEntityId)
+            if (op.item.controlsEntityId !== undefined) piece.setProperty?.('controlsEntityId', op.item.controlsEntityId)
+            if (op.item.switchType !== undefined) piece.setProperty?.('switchType', op.item.switchType)
           }
           applyNew()
           updatedItems++
@@ -694,7 +702,11 @@ export function compileHomePatchToSh3d(
             if (prev.width !== undefined) piece.setWidth?.(prev.width)
             if (prev.depth !== undefined) piece.setDepth?.(prev.depth)
             if (prev.height !== undefined) piece.setHeight?.(prev.height)
-            if (typeof op.item.haEntityId === 'string') piece.setProperty?.('haEntityId', prev.haEntityId)
+            if (op.item.haEntityId !== undefined) piece.setProperty?.('haEntityId', prev.haEntityId)
+            if (op.item.illuminanceEntityId !== undefined) piece.setProperty?.('illuminanceEntityId', prev.illuminanceEntityId)
+            if (op.item.batteryEntityId !== undefined) piece.setProperty?.('batteryEntityId', prev.batteryEntityId)
+            if (op.item.controlsEntityId !== undefined) piece.setProperty?.('controlsEntityId', prev.controlsEntityId)
+            if (op.item.switchType !== undefined) piece.setProperty?.('switchType', prev.switchType)
           })
           redoActions.push(applyNew)
         }

@@ -32,9 +32,3 @@ configuration:
   llm_base_url:
     name: "Custom AI endpoint URL (optional)"
     description: "Base URL for local Ollama (for example: http://192.168.1.50:11434), OpenCode Zen/Go overrides, or a custom OpenAI-compatible server. Leave empty for standard cloud defaults."
-  mcp_enabled:
-    name: "Enable external MCP server (advanced)"
-    description: "Opt-in Model Context Protocol server on isolated port 8100 so external AI tools (Claude Desktop, Cursor, OpenCode) can read and author homes. Disabled by default; also map port 8100 under Network when enabling."
-  mcp_token:
-    name: "MCP Bearer token (optional)"
-    description: "Secret Bearer token required to authenticate requests on the MCP port. Leave empty to auto-generate a secure random token when MCP is enabled."

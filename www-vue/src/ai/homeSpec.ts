@@ -1,6 +1,6 @@
 /**
- * Canonical HomeSpec & HomePatch domain model (ubiquitous language shared
- * across Vue frontend, PHP headless `.sh3x` compiler, and MCP server).
+ * Canonical HomeSpec & HomePatch domain model (ubiquitous language for
+ * deterministic AI-assisted smart-home authoring & live SweetHome3D compilation).
  *
  * Coordinate System Contract (locked to SweetHome3D top-down 2D plan):
  *   - Units: METERS (compiled to SweetHome3D centimeters via `m * 100`)

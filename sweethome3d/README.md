@@ -20,7 +20,6 @@ On top of the upstream editor, this add-on adds a **smart-home device catalog** 
 - Smart-home device catalog (`ha_*` IoT pieces) with HA entity-ID binding per device
 - **AI Authoring Assistant** — generate or iteratively edit floor plans via text, voice, floor-plan sketches, or room photos, with 2D SVG blueprint previews, atomic `Ctrl+Z` undo, pre-apply snapshots, and deterministic HA device linking
 - Zero-API-key **Quick Auto-Layout from HA Areas** and optional native **Home Assistant `ai_task`** integration
-- Opt-in isolated **MCP Server** (port `8100`, disabled by default) for authoring from Claude Desktop, Cursor, or OpenCode
 - OBJ + MTL geometry and device metadata JSON export for the Unity digital-twin visualizer
 - Embedded ingress sidebar entry — `:8099` is never published to the host
 - Save and load your home designs
@@ -124,18 +123,6 @@ Optional base URL for local `ollama` (for example `http://192.168.1.50:11434`) o
 
 **Default:** `""`
 
-### Option: `mcp_enabled`
-
-Enables the optional Phase 3 **Model Context Protocol (MCP)** Streamable HTTP server on isolated port `8100` (`POST /mcp`). Disabled by default. To use MCP from external AI clients on your LAN, also map port `8100/tcp` under the add-on's **Network** section.
-
-**Default:** `false`
-
-### Option: `mcp_token`
-
-Bearer token required in `Authorization: Bearer <token>` requests to port `8100`. If `mcp_enabled` is `true` and this field is left empty, HASweetHome3D automatically generates and persists a secure 32-byte random token in `/data/llm/mcp_token` (viewable with copy-paste snippets inside the in-app **Settings** tab).
-
-**Default:** `""`
-
 ## AI Authoring Assistant
 
 Click **✨ AI Assistant** in the top tab bar on the Floor Plan tab to launch the **4-Step Onboarding Wizard** (on empty plans) or the collapsible **AI Co-Editing Drawer** (on existing plans).
@@ -160,16 +147,6 @@ The **Model (Automatic by default)** field opens a noise-filtered searchable com
 - **Floor Plan / Sketch & Room Photo Import:** Uploaded images are automatically downscaled client-side (`≤1536 px` JPEG) and processed via a 2-stage vision pipeline (Stage 1 extracts clean wall/room/opening geometry with an optional 1-dimension scale anchor; Stage 2 deterministically places and binds your HA smart devices).
 - **Iterative Co-Editing & Safe Apply:** Every AI edit previews granular diff chips (`+`/`~`/`-`) and a 2D SVG blueprint before mutating the live SweetHome3D canvas inside a single atomic `CompoundEdit` (**one `Ctrl+Z` reverts the entire turn**) plus rolling pre-apply `.sh3x` snapshots in `/data/homes/.snapshots/`.
 - **Offline & Privacy Mode:** Enable *"Anonymize personal room names & entity IDs before sending to cloud providers"* under **Settings → Advanced**, or run 100% locally with Ollama or Quick Auto-Layout.
-
-### Optional External MCP Server (Port 8100)
-
-For advanced workflows with **Claude Desktop**, **Cursor**, **Claude Code**, or **OpenCode** (using existing subscriptions, ingesting complex local multi-file inputs like PDFs/DXFs, or scripting headless `create_home_from_spec` / `patch_home` / `validate_home` / `bind_ha_entity` / `rollback_home`):
-
-1. In **Add-on Configuration**, set `mcp_enabled: true` (and optionally set `mcp_token`, or leave blank to auto-generate one).
-2. Under **Network**, map port `8100/tcp` to a host port (for example `8100`). Port `8099` remains strictly Ingress-only and is never exposed.
-3. Open **HASweetHome3D → Settings** to copy the ready-to-paste **Streamable HTTP** or **`mcp-remote`** JSON snippet.
-4. Security guarantees: port `8100` serves *only* `POST /mcp` (all other paths return `404`), enforces constant-time `Authorization: Bearer` authentication (`401`), and rejects untrusted browser `Origin` headers (`403`) to prevent DNS rebinding.
-5. After headless `.sh3x` authoring via MCP, open the home in HASweetHome3D and click **Export for Unity** to generate `{homeId}_geometry.zip` for the 3D Visualizer.
 
 ## Usage
 

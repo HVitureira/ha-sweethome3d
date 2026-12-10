@@ -64,7 +64,7 @@ describe('4-layer deterministic HomeSpec validator', () => {
     expect(res.sanitized.items.map((i) => i.id)).toEqual(['i1', 'i2', 'i3', 'i4'])
     expect(res.sanitized.items[0].catalogId).toBe('eTeks#sofa')
     expect(res.sanitized.items[2].catalogId).toBe('ha_sensor_temperature')
-    expect(res.sanitized.items[2].elevation).toBe(2.5) // clamped from 9.5 to wallHeight 2.5
+    expect(res.sanitized.items[2].elevation).toBe(2.45) // clamped from 9.5 to wallHeight 2.5 - height 0.05
     expect(res.sanitized.items[2].haEntityId).toBe('sensor.living_room_temperature')
     expect(res.sanitized.items[3].haEntityId).toBeNull() // hallucinated entity stripped
     expect(res.warnings.some((w) => w.message.includes('overlap'))).toBe(true)
@@ -190,5 +190,78 @@ describe('4-layer deterministic HomeSpec validator', () => {
       op: 'add_wall',
       wall: { x1: 0, y1: 4, x2: 5, y2: 4 },
     })
+  })
+
+  it('enforces ceiling-headroom elevation clamping across validateHomeSpec, add_item, and update_item', () => {
+    const specRes = validateHomeSpec(
+      {
+        name: 'Low Ceiling Home',
+        wallHeight: 2.2,
+        walls: [{ id: 'w1', x1: 0, y1: 0, x2: 4, y2: 0 }],
+        rooms: [{ id: 'r1', name: 'Room', points: [[0, 0], [4, 0], [4, 4], [0, 4]] }],
+        openings: [],
+        items: [
+          { id: 'bulb_1', catalogId: 'ha_light_bulb', x: 2, y: 2, elevation: 2.5 },
+          { id: 'ceil_1', catalogId: 'ha_light_ceiling', x: 2.5, y: 2, elevation: 2.5 },
+          { id: 'ac_1', catalogId: 'ha_climate_ac', x: 2, y: 0.15, elevation: 2.1 },
+        ],
+      },
+      { catalog },
+    )
+    expect(specRes.valid).toBe(true)
+    // wallHeight 2.2 - bulb height 0.12 - margin 0.08 = 2.0
+    expect(specRes.sanitized.items[0].elevation).toBe(2.0)
+    // wallHeight 2.2 - ceiling height 0.015 - margin 0.05 = 2.135
+    expect(specRes.sanitized.items[1].elevation).toBe(2.135)
+    // wallHeight 2.2 - AC height 0.30 = 1.9
+    expect(specRes.sanitized.items[2].elevation).toBe(1.9)
+
+    const patchRes = validateHomePatch(
+      {
+        summary: 'Add bulb & raise existing bulb + update switch bindings',
+        ops: [
+          {
+            op: 'add_item',
+            item: {
+              id: 'bulb_2',
+              catalogId: 'ha_light_bulb',
+              x: 1,
+              y: 1,
+              elevation: 2.5,
+              controlsEntityId: 'light.hallucinated_lamp',
+            },
+          },
+          {
+            op: 'update_item',
+            id: 'bulb_1',
+            item: {
+              elevation: 2.48,
+              haEntityId: null,
+              illuminanceEntityId: 'sensor.real_lux',
+              batteryEntityId: 'sensor.real_batt',
+              controlsEntityId: 'light.real_lamp',
+              switchType: 'pressure',
+            },
+          },
+        ],
+      },
+      specRes.sanitized,
+      {
+        catalog,
+        validHaEntityIds: new Set(['sensor.real_lux', 'sensor.real_batt', 'light.real_lamp']),
+      },
+    )
+    expect(patchRes.valid).toBe(true)
+    const addOp = patchRes.sanitized.ops[0] as Extract<(typeof patchRes.sanitized.ops)[number], { op: 'add_item' }>
+    expect(addOp.item.elevation).toBe(2.0)
+    expect(addOp.item.controlsEntityId).toBeNull()
+
+    const updOp = patchRes.sanitized.ops[1] as Extract<(typeof patchRes.sanitized.ops)[number], { op: 'update_item' }>
+    expect(updOp.item.elevation).toBe(2.0)
+    expect(updOp.item.haEntityId).toBeNull()
+    expect(updOp.item.illuminanceEntityId).toBe('sensor.real_lux')
+    expect(updOp.item.batteryEntityId).toBe('sensor.real_batt')
+    expect(updOp.item.controlsEntityId).toBe('light.real_lamp')
+    expect(updOp.item.switchType).toBe('pressure')
   })
 })

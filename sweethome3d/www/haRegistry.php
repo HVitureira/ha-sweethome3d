@@ -68,7 +68,7 @@ function ha_registry_fetch_states(): array
 }
 
 /**
- * Build normalized HA topology array (usable both by HTTP endpoint and MCP/ToolSearch).
+ * Build normalized HA topology array (usable both by HTTP endpoint and ToolSearch).
  */
 function ha_registry_build_topology(): array
 {
@@ -262,7 +262,7 @@ function ha_registry_build_topology(): array
     ];
 }
 
-// Only execute as HTTP endpoint when invoked directly (not when required by mcp.php / ToolSearch.php)
+// Only execute as HTTP endpoint when invoked directly (not when required by llmStream.php / ToolSearch.php)
 if (basename((string)($_SERVER['SCRIPT_FILENAME'] ?? '')) === 'haRegistry.php') {
     $topology = ha_registry_build_topology();
     if (!$topology['ok']) {

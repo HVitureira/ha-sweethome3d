@@ -8,7 +8,7 @@
         <strong>Home Assistant &rarr; Add-ons &rarr; SweetHome3D &rarr; Configuration</strong>.
       </div>
 
-      <!-- AI Authoring Assistant & MCP Server -->
+      <!-- AI Authoring Assistant -->
       <AiSettingsSection />
 
       <!-- Visualization -->

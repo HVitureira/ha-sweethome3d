@@ -17,7 +17,7 @@ import {
   preprocessImageForVision,
   runTwoStageVisionPipeline,
 } from '@/ai/multimodal'
-import { buildHomeSpecMessages } from '@/ai/prompts'
+import { buildHomeSpecMessages, filterTopologyBySelectedAreas } from '@/ai/prompts'
 import { runWithSpecRepairLoop } from '@/ai/repairLoop'
 import { compileHomeSpecToSh3d, getActiveSh3dHome } from '@/ai/sh3dCompiler'
 import { isVoiceInputSupported, startVoiceDictation, type VoiceSession } from '@/ai/voiceInput'
@@ -228,13 +228,7 @@ async function runQuickAutoLayout() {
     entities: [],
     aiTasks: [],
   }
-  const filteredTopo =
-    selectedAreaIds.value.length > 0 && topo.areas.length > 0
-      ? {
-          ...topo,
-          areas: topo.areas.filter((a) => selectedAreaIds.value.includes(a.area_id)),
-        }
-      : topo
+  const filteredTopo = filterTopologyBySelectedAreas(topo, selectedAreaIds.value) ?? topo
 
   const spec = generateQuickAutoLayoutFromHa(filteredTopo, 'Smart Home Layout')
   aiStore.previewSpec = spec
@@ -288,6 +282,7 @@ async function runAiGeneration() {
         userNotes: aiStore.preservedPrompt,
         catalog,
         topology: aiStore.topology,
+        selectedAreaIds: selectedAreaIds.value,
         visionSupported,
         sessionId: runSessionId,
         signal,
@@ -336,15 +331,21 @@ async function runAiGeneration() {
 
   try {
     const catalog = await loadCatalogIndex()
+
+    // Optional privacy label anonymization before cloud LLM calls
+    const anonymize = Boolean(aiStore.config?.anonymizeLabels && aiStore.config?.provider !== 'ollama' && aiStore.config?.provider !== 'home_assistant')
+    const activePreset = aiStore.config?.presets?.find((p) => p.id === aiStore.config?.provider)
+    const isOpenAiCompat = activePreset?.adapter === 'openai_compat'
+    const enableTools = !anonymize && isOpenAiCompat && (aiStore.topology?.entities.length ?? 0) > 250
+
     let messages = buildHomeSpecMessages({
       userPrompt: prompt,
       catalog,
       topology: aiStore.topology,
       selectedAreaIds: selectedAreaIds.value,
+      toolsEnabled: enableTools,
     })
 
-    // Optional privacy label anonymization before cloud LLM calls
-    const anonymize = Boolean(aiStore.config?.anonymizeLabels && aiStore.config?.provider !== 'ollama' && aiStore.config?.provider !== 'home_assistant')
     const labels = anonymize
       ? [
           ...(aiStore.topology?.areas.map((a) => a.name) ?? []),
@@ -361,8 +362,6 @@ async function runAiGeneration() {
     const validHaEntityIds = aiStore.topology?.ok
       ? new Set(aiStore.topology.entities.map((e) => e.entity_id))
       : null
-
-    const enableTools = !anonymizer && (aiStore.topology?.entities.length ?? 0) > 250
 
     const res = await runWithSpecRepairLoop({
       initialMessages: messages,

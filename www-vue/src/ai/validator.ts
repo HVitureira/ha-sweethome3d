@@ -20,7 +20,7 @@ import {
   type HomeSpec,
   type HomeWallSpec,
 } from './homeSpec'
-import type { CatalogIndex } from './catalogIndex'
+import type { CatalogEntry, CatalogIndex } from './catalogIndex'
 
 export interface ValidationIssue {
   layer: 1 | 2 | 3
@@ -54,6 +54,34 @@ function round3(n: number): number {
 
 function hypot(dx: number, dy: number): number {
   return Math.sqrt(dx * dx + dy * dy)
+}
+
+/**
+ * Enforce strict ceiling-headroom invariant (bottom-origin vertical span
+ * `[elevation, elevation + height]` must stay strictly below `wallHeight`).
+ * Leaves dedicated ceiling clearance for ceiling lights (`ha_light_bulb`: 8 cm,
+ * `ha_light_ceiling`: 5 cm) so Unity Point Lights never clip the ceiling plane.
+ */
+export function clampItemElevation(
+  rawElev: number,
+  catalogEntry: CatalogEntry | undefined,
+  overrideHeight: number | null | undefined,
+  wallHeight: number,
+): { elevation: number; clamped: boolean; maxAllowed: number } {
+  const effectiveHeight =
+    isFiniteNum(overrideHeight) && overrideHeight > 0
+      ? overrideHeight
+      : catalogEntry?.heightM ?? 0
+  const ceilingMargin =
+    catalogEntry?.catalogId === 'ha_light_bulb'
+      ? 0.08
+      : catalogEntry?.catalogId === 'ha_light_ceiling'
+        ? 0.05
+        : 0
+  const maxAllowed = Math.max(0, round3(wallHeight - effectiveHeight - ceilingMargin))
+  const clamped = round3(Math.max(0, Math.min(maxAllowed, rawElev)))
+  const wasClamped = Math.abs(clamped - round3(rawElev)) > 1e-6
+  return { elevation: clamped, clamped: wasClamped, maxAllowed }
 }
 
 /**
@@ -402,16 +430,17 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
     }
 
     const cat = opts.catalog.get(resolvedCid)
-    let elevation = isFiniteNum(io.elevation) ? io.elevation : cat?.elevationM ?? 0
-    if (elevation < 0 || elevation > wallHeight) {
-      const clamped = Math.max(0, Math.min(wallHeight, elevation))
+    const overrideHeight = isFiniteNum(io.height) && io.height > 0 ? round3(io.height) : null
+    const rawElev = isFiniteNum(io.elevation) ? io.elevation : cat?.elevationM ?? 0
+    const elevResult = clampItemElevation(rawElev, cat, overrideHeight, wallHeight)
+    const elevation = elevResult.elevation
+    if (elevResult.clamped) {
       warnings.push({
         layer: 3,
         severity: 'warning',
         path: `items[${idx}].elevation`,
-        message: `Clamped elevation of '${id}' from ${elevation}m to ${clamped}m.`,
+        message: `Clamped elevation of '${id}' from ${rawElev}m to ${elevation}m (ceiling headroom max ${elevResult.maxAllowed}m for wallHeight ${wallHeight}m).`,
       })
-      elevation = clamped
     }
 
     // Layer 2: Strip hallucinated HA entity IDs when live registry set is provided
@@ -584,16 +613,34 @@ export function validateHomePatch(
         warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.haEntityId`, message: `Stripped hallucinated HA entity '${haEntityId}'.` })
         haEntityId = null
       }
-      const elev = isFiniteNum(it.elevation) ? Math.max(0, Math.min(wallHeight, it.elevation)) : cat?.elevationM ?? 0
+      const overrideHeight = isFiniteNum(it.height) && it.height > 0 ? round3(it.height) : null
+      const rawElev = isFiniteNum(it.elevation) ? it.elevation : cat?.elevationM ?? 0
+      const elevResult = clampItemElevation(rawElev, cat, overrideHeight, wallHeight)
+      if (elevResult.clamped) {
+        warnings.push({
+          layer: 3,
+          severity: 'warning',
+          path: `ops[${idx}].item.elevation`,
+          message: `Clamped elevation of '${String(it.id ?? cid)}' from ${rawElev}m to ${elevResult.elevation}m (ceiling headroom max ${elevResult.maxAllowed}m).`,
+        })
+      }
       let illuminanceEntityId =
         typeof it.illuminanceEntityId === 'string' && it.illuminanceEntityId.trim() ? it.illuminanceEntityId.trim() : null
       if (illuminanceEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(illuminanceEntityId)) {
+        warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.illuminanceEntityId`, message: `Stripped unknown illuminanceEntityId '${illuminanceEntityId}'.` })
         illuminanceEntityId = null
       }
       let batteryEntityId =
         typeof it.batteryEntityId === 'string' && it.batteryEntityId.trim() ? it.batteryEntityId.trim() : null
       if (batteryEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(batteryEntityId)) {
+        warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.batteryEntityId`, message: `Stripped unknown batteryEntityId '${batteryEntityId}'.` })
         batteryEntityId = null
+      }
+      let controlsEntityId =
+        typeof it.controlsEntityId === 'string' && it.controlsEntityId.trim() ? it.controlsEntityId.trim() : null
+      if (controlsEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(controlsEntityId)) {
+        warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.controlsEntityId`, message: `Stripped unknown controlsEntityId '${controlsEntityId}'.` })
+        controlsEntityId = null
       }
       validOps.push({
         op: 'add_item',
@@ -603,12 +650,15 @@ export function validateHomePatch(
           name: typeof it.name === 'string' && it.name.trim() ? it.name.trim() : cat?.name ?? cid,
           x: round3(it.x),
           y: round3(it.y),
-          elevation: round3(elev),
-          angleDeg: isFiniteNum(it.angleDeg) ? it.angleDeg : 0,
+          elevation: elevResult.elevation,
+          angleDeg: isFiniteNum(it.angleDeg) ? Math.round(it.angleDeg * 10) / 10 : 0,
+          width: isFiniteNum(it.width) && it.width > 0 ? round3(it.width) : null,
+          depth: isFiniteNum(it.depth) && it.depth > 0 ? round3(it.depth) : null,
+          height: overrideHeight,
           haEntityId,
           illuminanceEntityId,
           batteryEntityId,
-          controlsEntityId: typeof it.controlsEntityId === 'string' ? it.controlsEntityId : null,
+          controlsEntityId,
           switchType: it.switchType === 'regular' || it.switchType === 'pressure' ? it.switchType : null,
         },
       })
@@ -743,25 +793,81 @@ export function validateHomePatch(
     }
 
     if (kind === 'update_item' && typeof op.id === 'string' && op.id.trim() && op.item && typeof op.item === 'object') {
+      const targetId = op.id.trim()
       const io = op.item as Record<string, unknown>
       const partial: Partial<HomeItemSpec> = {}
+      const existingItem = currentSpec.items.find((it) => it.id === targetId || it.name === targetId)
+      const existingCat = existingItem ? opts.catalog.get(existingItem.catalogId) : undefined
+
       if (typeof io.name === 'string' && io.name.trim()) partial.name = io.name.trim()
       if (isFiniteNum(io.x)) partial.x = round3(io.x)
       if (isFiniteNum(io.y)) partial.y = round3(io.y)
-      if (isFiniteNum(io.elevation)) partial.elevation = round3(Math.max(0, Math.min(wallHeight, io.elevation)))
       if (isFiniteNum(io.angleDeg)) partial.angleDeg = Math.round(io.angleDeg * 10) / 10
       if (isFiniteNum(io.width) && io.width > 0) partial.width = round3(io.width)
       if (isFiniteNum(io.depth) && io.depth > 0) partial.depth = round3(io.depth)
       if (isFiniteNum(io.height) && io.height > 0) partial.height = round3(io.height)
-      if (typeof io.haEntityId === 'string' && io.haEntityId.trim()) {
-        const eid = io.haEntityId.trim()
-        if (!opts.validHaEntityIds || opts.validHaEntityIds.size === 0 || opts.validHaEntityIds.has(eid)) {
-          partial.haEntityId = eid
-        } else {
-          warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}].item.haEntityId`, message: `Stripped hallucinated HA entity '${eid}'.` })
+
+      const effectiveHeight = partial.height ?? existingItem?.height ?? null
+      if (isFiniteNum(io.elevation)) {
+        const elevResult = clampItemElevation(io.elevation, existingCat, effectiveHeight, wallHeight)
+        partial.elevation = elevResult.elevation
+        if (elevResult.clamped) {
+          warnings.push({
+            layer: 3,
+            severity: 'warning',
+            path: `ops[${idx}].item.elevation`,
+            message: `Clamped elevation of '${targetId}' from ${io.elevation}m to ${elevResult.elevation}m (ceiling headroom max ${elevResult.maxAllowed}m).`,
+          })
+        }
+      } else if (partial.height !== undefined && isFiniteNum(existingItem?.elevation)) {
+        const elevResult = clampItemElevation(existingItem.elevation, existingCat, partial.height, wallHeight)
+        if (elevResult.clamped) {
+          partial.elevation = elevResult.elevation
+          warnings.push({
+            layer: 3,
+            severity: 'warning',
+            path: `ops[${idx}].item.elevation`,
+            message: `Adjusted elevation of '${targetId}' to ${elevResult.elevation}m to preserve ceiling headroom after height update.`,
+          })
         }
       }
-      validOps.push({ op: 'update_item', id: op.id.trim(), item: partial })
+
+      const validateOptionalEntityField = (
+        field: 'haEntityId' | 'illuminanceEntityId' | 'batteryEntityId' | 'controlsEntityId',
+      ) => {
+        if (!(field in io)) return
+        const val = io[field]
+        if (val === null || val === '') {
+          partial[field] = null
+          return
+        }
+        if (typeof val === 'string' && val.trim()) {
+          const eid = val.trim()
+          if (!opts.validHaEntityIds || opts.validHaEntityIds.size === 0 || opts.validHaEntityIds.has(eid)) {
+            partial[field] = eid
+          } else {
+            warnings.push({
+              layer: 2,
+              severity: 'warning',
+              path: `ops[${idx}].item.${field}`,
+              message: `Stripped hallucinated HA entity '${eid}'.`,
+            })
+          }
+        }
+      }
+
+      validateOptionalEntityField('haEntityId')
+      validateOptionalEntityField('illuminanceEntityId')
+      validateOptionalEntityField('batteryEntityId')
+      validateOptionalEntityField('controlsEntityId')
+
+      if ('switchType' in io) {
+        if (io.switchType === 'regular' || io.switchType === 'pressure' || io.switchType === null) {
+          partial.switchType = io.switchType
+        }
+      }
+
+      validOps.push({ op: 'update_item', id: targetId, item: partial })
       return
     }
 

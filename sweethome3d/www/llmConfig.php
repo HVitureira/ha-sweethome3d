@@ -5,8 +5,8 @@
  * Configuration, model listing, and live connection probe endpoint for the
  * LLM Authoring Assistant.
  *
- *   GET    -> masked active config, presets, capabilities, source, MCP status
- *   POST   -> save in-app config | reset_to_addon | models | test | mcp_snippet
+ *   GET    -> masked active config, presets, capabilities, source
+ *   POST   -> save in-app config | reset_to_addon | models | test
  *   DELETE -> wipe in-app stored API key secret
  */
 
@@ -55,53 +55,6 @@ try {
     if ($action === 'reset_to_addon') {
         $pub = $store->resetToAddon();
         echo json_encode(['ok' => true, 'config' => $pub], JSON_UNESCAPED_SLASHES);
-        exit;
-    }
-
-    if ($action === 'mcp_snippet') {
-        $mcp = $store->getMcpConfig(true);
-        if (!$mcp['enabled']) {
-            echo json_encode(['ok' => true, 'enabled' => false, 'snippets' => null]);
-            exit;
-        }
-        $host = trim((string)($body['host'] ?? 'homeassistant.local'));
-        $host = preg_replace('/[^A-Za-z0-9.\-:\[\]]/', '', $host) ?: 'homeassistant.local';
-        $url = "http://{$host}:8100/mcp";
-        $token = (string)$mcp['token'];
-        echo json_encode([
-            'ok' => true,
-            'enabled' => true,
-            'token' => $token,
-            'tokenSource' => $mcp['tokenSource'],
-            'endpointUrl' => $url,
-            'snippets' => [
-                'streamableHttp' => [
-                    'mcpServers' => [
-                        'hasweethome3d' => [
-                            'type' => 'http',
-                            'url' => $url,
-                            'headers' => [
-                                'Authorization' => "Bearer {$token}",
-                            ],
-                        ],
-                    ],
-                ],
-                'mcpRemote' => [
-                    'mcpServers' => [
-                        'hasweethome3d' => [
-                            'command' => 'npx',
-                            'args' => [
-                                '-y',
-                                'mcp-remote',
-                                $url,
-                                '--header',
-                                "Authorization: Bearer {$token}",
-                            ],
-                        ],
-                    ],
-                ],
-            ],
-        ], JSON_UNESCAPED_SLASHES);
         exit;
     }
 

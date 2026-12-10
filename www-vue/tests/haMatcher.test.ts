@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { renderBlueprintSvgString } from '../src/ai/blueprintSvg'
 import {
+  autoPlaceHaDevicesIntoSpec,
   generateQuickAutoLayoutFromHa,
   groupTopologyDevices,
   mapEntityToCatalogId,
@@ -164,5 +165,58 @@ describe('haMatcher deterministic topology matching & quick auto-layout', () => 
     expect(combo?.illuminanceEntityId).toBe('sensor.living_illuminance')
     expect(combo?.batteryEntityId).toBe('sensor.living_motion_battery')
     expect(spec.items.some((i) => i.catalogId === 'ha_climate_ac' && i.haEntityId === 'climate.living_ac')).toBe(true)
+    const ceilingLight = spec.items.find((i) => i.catalogId === 'ha_light_ceiling')
+    expect(ceilingLight?.elevation).toBe(2.4)
+  })
+
+  it('clamps light elevations for low ceilings and skips devices from unmatched explicit HA areas', () => {
+    const topoWithGarage: HaTopology = {
+      ...sampleTopology,
+      areas: [...sampleTopology.areas, { area_id: 'garage', name: 'Garage', floor_id: 'ground' }],
+      entities: [
+        ...sampleTopology.entities,
+        {
+          entity_id: 'light.living_bulb',
+          domain: 'light',
+          name: 'Living Room Bulb',
+          area_id: 'living_room',
+          area_name: 'Living Room',
+          device_id: null,
+        },
+        {
+          entity_id: 'light.garage_lamp',
+          domain: 'light',
+          name: 'Garage Lamp',
+          area_id: 'garage',
+          area_name: 'Garage',
+          device_id: null,
+        },
+      ],
+    }
+
+    const placed = autoPlaceHaDevicesIntoSpec(
+      {
+        version: 1,
+        name: 'Low Ceiling Living Room',
+        wallHeight: 2.2,
+        rooms: [{ id: 'r1', name: 'Living Room', haAreaId: 'living_room', points: [[0, 0], [4, 0], [4, 4], [0, 4]] }],
+        walls: [],
+        openings: [],
+        items: [],
+      },
+      topoWithGarage,
+    )
+
+    // Garage device has explicit unmatched area_id='garage' -> MUST NOT be dumped into Living Room!
+    expect(placed.some((i) => i.haEntityId === 'light.garage_lamp')).toBe(false)
+    // Kitchen and Bedroom devices also have explicit unmatched area_ids -> MUST NOT leak into Living Room
+    expect(placed.some((i) => i.haEntityId === 'light.kitchen_ceiling')).toBe(false)
+    // Living Room bulb clamped for 2.2m ceiling: 2.2 - 0.12 - 0.08 = 2.0
+    const bulb = placed.find((i) => i.haEntityId === 'light.living_bulb')
+    expect(bulb?.catalogId).toBe('ha_light_bulb')
+    expect(bulb?.elevation).toBe(2.0)
+    // Living Room AC clamped for 2.2m ceiling: 2.2 - 0.30 = 1.9
+    const ac = placed.find((i) => i.haEntityId === 'climate.living_ac')
+    expect(ac?.elevation).toBe(1.9)
   })
 })

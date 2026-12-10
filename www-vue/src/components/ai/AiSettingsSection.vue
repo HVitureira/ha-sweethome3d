@@ -10,13 +10,11 @@ import {
 import {
   AiClientError,
   deleteInAppLlmSecret,
-  fetchMcpSnippets,
   fetchProviderModels,
   resetLlmConfigToAddon,
   saveLlmConfig,
   testLlmConnection,
   type LlmCapabilities,
-  type McpSnippetsResponse,
 } from '@/ai/llmService'
 import { useAiStore } from '@/stores/aiStore'
 import AiErrorBanner from './AiErrorBanner.vue'
@@ -56,10 +54,6 @@ const hasSavedKeyForDraft = computed(
   () => Boolean(aiStore.config?.hasApiKey) && sharesSavedKey(aiStore.config?.provider, draft.provider),
 )
 
-const mcpSnippets = ref<McpSnippetsResponse | null>(null)
-const mcpSnippetMode = ref<'streamableHttp' | 'mcpRemote'>('streamableHttp')
-const copiedSnippet = ref(false)
-
 const activePreset = computed(() =>
   aiStore.config?.presets?.find((p) => p.id === draft.provider) ?? null,
 )
@@ -81,11 +75,6 @@ const filteredModels = computed(() => {
     .slice(0, 60)
 })
 
-const activeMcpJson = computed(() => {
-  if (!mcpSnippets.value?.snippets) return ''
-  return JSON.stringify(mcpSnippets.value.snippets[mcpSnippetMode.value], null, 2)
-})
-
 function syncDraftFromStore() {
   const cfg = aiStore.config
   if (!cfg) return
@@ -103,13 +92,6 @@ function syncDraftFromStore() {
 async function loadInitial() {
   await aiStore.refreshConfig()
   syncDraftFromStore()
-  if (aiStore.config?.mcp?.enabled) {
-    try {
-      mcpSnippets.value = await fetchMcpSnippets(window.location.hostname || 'homeassistant.local')
-    } catch {
-      mcpSnippets.value = null
-    }
-  }
   if (draft.provider !== 'none') {
     void loadModelsList()
   }
@@ -295,17 +277,6 @@ function handleBannerAction(actionId: AiRecoveryActionId) {
     void handleTest()
   } else if (actionId === 'edit_base_url') {
     errorBanner.value = null
-  }
-}
-
-async function copyMcpSnippet() {
-  if (!activeMcpJson.value) return
-  try {
-    await navigator.clipboard.writeText(activeMcpJson.value)
-    copiedSnippet.value = true
-    setTimeout(() => { copiedSnippet.value = false }, 2000)
-  } catch {
-    // ignore clipboard errors
   }
 }
 </script>
@@ -568,51 +539,6 @@ async function copyMcpSnippet() {
         · Active: <code>{{ probeResult.resolvedModel }}</code>
         · {{ probeResult.visionReady ? '👁 Vision ready' : 'Text only' }}
       </template>
-    </div>
-
-    <!-- Phase 3: Opt-In External MCP Server Status & Snippets -->
-    <div class="mcp-box">
-      <div class="mcp-box__header">
-        <strong>External MCP Server (Port 8100)</strong>
-        <span class="mcp-pill" :class="aiStore.config?.mcp?.enabled ? 'mcp-pill--on' : 'mcp-pill--off'">
-          {{ aiStore.config?.mcp?.enabled ? 'Enabled' : 'Disabled' }}
-        </span>
-      </div>
-
-      <p v-if="!aiStore.config?.mcp?.enabled" class="mcp-note">
-        Disabled by default. To author homes from Claude Desktop, Cursor, or OpenCode, enable
-        <code>mcp_enabled</code> and map port <code>8100</code> in Add-on Configuration.
-      </p>
-
-      <div v-else class="mcp-enabled">
-        <p class="mcp-note">
-          Endpoint: <code>{{ mcpSnippets?.endpointUrl || 'http://homeassistant.local:8100/mcp' }}</code>
-          · Token: <code>{{ aiStore.config.mcp.maskedToken }}</code>
-          ({{ aiStore.config.mcp.tokenSource }})
-        </p>
-
-        <div class="mcp-tabs">
-          <button
-            type="button"
-            :class="{ active: mcpSnippetMode === 'streamableHttp' }"
-            @click="mcpSnippetMode = 'streamableHttp'"
-          >
-            Streamable HTTP
-          </button>
-          <button
-            type="button"
-            :class="{ active: mcpSnippetMode === 'mcpRemote' }"
-            @click="mcpSnippetMode = 'mcpRemote'"
-          >
-            mcp-remote (Claude Desktop)
-          </button>
-          <button type="button" class="mcp-copy-btn" @click="copyMcpSnippet">
-            {{ copiedSnippet ? '✓ Copied' : 'Copy JSON' }}
-          </button>
-        </div>
-
-        <pre v-if="activeMcpJson" class="mcp-pre">{{ activeMcpJson }}</pre>
-      </div>
     </div>
   </section>
 </template>
@@ -961,80 +887,5 @@ async function copyMcpSnippet() {
 
 .probe-card__reset-btn:hover:not(:disabled) {
   background: #c9610b;
-}
-
-.mcp-box {
-  border-top: 1px solid #333355;
-  padding-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mcp-box__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 13px;
-  color: #c4d0f0;
-}
-
-.mcp-pill {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
-}
-
-.mcp-pill--on { background: #1c3f31; color: #6ee7b7; }
-.mcp-pill--off { background: #2c2c44; color: #c4d0f0; }
-
-.mcp-note {
-  margin: 0;
-  font-size: 12px;
-  color: #a8b4d4;
-  line-height: 1.45;
-}
-
-.mcp-note code {
-  color: #e4ebff;
-}
-
-.mcp-tabs {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.mcp-tabs button {
-  background: #191c34;
-  border: 1px solid #424a7a;
-  color: #c4d0f0;
-  border-radius: 4px;
-  padding: 4px 10px;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.mcp-tabs button.active {
-  background: #2f4596;
-  border-color: #5d78e0;
-  color: #ffffff;
-}
-
-.mcp-copy-btn {
-  margin-left: auto;
-}
-
-.mcp-pre {
-  margin: 6px 0 0;
-  padding: 10px;
-  background: #111326;
-  border: 1px solid #2c3258;
-  border-radius: 6px;
-  font-size: 11px;
-  color: #cfe0ff;
-  overflow-x: auto;
 }
 </style>

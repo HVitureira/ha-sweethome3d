@@ -100,11 +100,44 @@ describe('catalogIndex (113-item DefaultFurnitureCatalog.json)', () => {
     expect(runtimeIdx.get('ha_sensor_motion_light')?.isSmartDevice).toBe(true)
   })
 
-  it('builds a compact prompt table containing both furniture and HA smart devices', () => {
+  it('enforces ceiling-headroom invariant (elevationM + heightM <= 2.5m) for all 13 HA smart devices', () => {
+    const smartDevices = index.entries.filter((e) => e.isSmartDevice)
+    expect(smartDevices.length).toBe(13)
+    for (const dev of smartDevices) {
+      expect(
+        dev.elevationM + dev.heightM,
+        `${dev.catalogId} exceeds 2.50m ceiling (${dev.elevationM} + ${dev.heightM})`,
+      ).toBeLessThanOrEqual(2.5)
+    }
+    const bulb = index.get('ha_light_bulb')
+    expect(bulb?.elevationM).toBe(2.25)
+    expect(bulb?.heightM).toBe(0.12)
+    const ceiling = index.get('ha_light_ceiling')
+    expect(ceiling?.elevationM).toBe(2.4)
+    expect(ceiling?.heightM).toBe(0.015)
+  })
+
+  it('builds a structured compact prompt table with smart devices first and invisible LightSources excluded', () => {
     const table = index.toCompactPromptTable()
+    expect(table).toContain('SMART HOME DEVICES')
+    expect(table).toContain('OPENINGS')
+    expect(table).toContain('FURNITURE')
+    expect(table.indexOf('SMART HOME DEVICES')).toBeLessThan(table.indexOf('OPENINGS'))
+    expect(table.indexOf('OPENINGS')).toBeLessThan(table.indexOf('FURNITURE'))
     expect(table).toContain('eTeks#sofa')
     expect(table).toContain('ha_sensor_temperature')
     expect(table).toContain('ha_climate_ac')
+    expect(table).toContain('controlsEntityId')
+    expect(table).toContain('illuminanceEntityId')
+    // Invisible SH3D LightSource emitters must be omitted from prompts while kept in byId for validation
+    expect(table).not.toContain('eTeks#lightSource')
+    expect(table).not.toContain('eTeks#halogenLightSource')
+    expect(table).not.toContain('eTeks#magentaLightSource')
+    expect(index.get('eTeks#lightSource')).toBeDefined()
     expect(table.length).toBeLessThan(9000)
+
+    const noOpenings = index.toCompactPromptTable({ includeOpenings: false })
+    expect(noOpenings).not.toContain('OPENINGS (use ONLY')
+    expect(noOpenings).toContain('SMART HOME DEVICES')
   })
 })

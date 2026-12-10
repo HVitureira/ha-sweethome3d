@@ -3,7 +3,7 @@
  * LlmConfigStore.php
  *
  * Dual-source configuration and AES-256-GCM encrypted secret store for the
- * LLM Authoring Assistant and opt-in MCP server.
+ * LLM Authoring Assistant.
  *
  * Precedence:
  *   1. In-app overrides stored in <llmDir>/config.json + <llmDir>/secrets.enc
@@ -526,54 +526,6 @@ class LlmConfigStore
     }
 
     /**
-     * Resolve MCP configuration & auto-generate a secure 32-byte token when enabled & blank.
-     */
-    public function getMcpConfig(bool $includeToken = false): array
-    {
-        $addon = $this->readAddonOptions();
-        $enabled = !empty($addon['mcp_enabled']);
-        $addonToken = trim((string)($addon['mcp_token'] ?? ''));
-
-        $token = '';
-        $tokenSource = 'none';
-        if ($addonToken !== '') {
-            $token = $addonToken;
-            $tokenSource = 'addon-options';
-        } elseif ($enabled) {
-            $this->ensureLlmDir();
-            $tokenFile = $this->llmDir . DIRECTORY_SEPARATOR . 'mcp_token';
-            if (is_file($tokenFile)) {
-                $saved = trim((string)@file_get_contents($tokenFile));
-                if (strlen($saved) >= 32) {
-                    $token = $saved;
-                }
-            }
-            if ($token === '') {
-                $token = bin2hex(random_bytes(32));
-                $tmp = $tokenFile . '.tmp.' . bin2hex(random_bytes(4));
-                @file_put_contents($tmp, $token);
-                @chmod($tmp, 0600);
-                @rename($tmp, $tokenFile);
-                @chmod($tokenFile, 0600);
-            }
-            $tokenSource = 'auto-generated';
-        }
-
-        $res = [
-            'enabled' => $enabled,
-            'port' => 8100,
-            'endpoint' => '/mcp',
-            'hasToken' => $token !== '',
-            'tokenSource' => $tokenSource,
-            'maskedToken' => self::maskSecret($token),
-        ];
-        if ($includeToken) {
-            $res['token'] = $token;
-        }
-        return $res;
-    }
-
-    /**
      * Safe configuration payload for HTTP GET responses (never includes raw API keys).
      */
     public function getPublicConfig(): array
@@ -581,7 +533,6 @@ class LlmConfigStore
         $eff = $this->getEffectiveConfig();
         $presets = self::getProviderPresets();
         $preset = $presets[$eff['provider']] ?? null;
-        $mcp = $this->getMcpConfig(false);
 
         return [
             'provider' => $eff['provider'],
@@ -602,7 +553,6 @@ class LlmConfigStore
                 && ($eff['provider'] !== 'openai_compatible' || $eff['baseUrl'] !== ''),
             'capabilities' => $this->readCapabilities(),
             'presets' => array_values($presets),
-            'mcp' => $mcp,
         ];
     }
 }

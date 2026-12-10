@@ -424,6 +424,17 @@ def main():
         print(f"ERROR: category must be one of: {', '.join(VALID_CATEGORIES)}", file=sys.stderr)
         sys.exit(1)
 
+    if args.elevation < 0:
+        print(f"WARNING: --elevation ({args.elevation} cm) is negative; expected >= 0 cm.", file=sys.stderr)
+    elif args.elevation + args.height > 250.0:
+        max_safe = max(0.0, 250.0 - args.height)
+        print(
+            f"WARNING: elevation ({args.elevation} cm) + height ({args.height} cm) = "
+            f"{args.elevation + args.height:.1f} cm exceeds standard 250 cm ceiling height! "
+            f"Recommended elevation <= {max_safe:.1f} cm so the device stays below the ceiling in 3D/Unity.",
+            file=sys.stderr,
+        )
+
     # --color is required in cube mode, optional in external-obj mode
     if args.color is None and args.external_obj is None:
         print("ERROR: --color is required when not using --external-obj", file=sys.stderr)

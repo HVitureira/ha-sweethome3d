@@ -1,6 +1,6 @@
 /**
  * Frontend Client for PHP AI Backend Endpoints:
- *   - llmConfig.php (GET / POST save | reset_to_addon | models | test | mcp_snippet / DELETE)
+ *   - llmConfig.php (GET / POST save | reset_to_addon | models | test / DELETE)
  *   - llmStream.php (SSE ReadableStream parser + `: keepalive` tolerance + buffered JSON fallback + AbortController)
  *   - haRegistry.php (normalized HA floors, areas, devices, entities, aiTasks)
  *   - homeSnapshot.php (pre-apply `.sh3x` safety snapshots & restore)
@@ -36,15 +36,6 @@ export interface LlmCapabilities {
   checkedAt?: string
 }
 
-export interface McpStatus {
-  enabled: boolean
-  port: number
-  endpoint: string
-  hasToken: boolean
-  tokenSource: 'addon-options' | 'auto-generated' | 'none'
-  maskedToken: string
-}
-
 export interface PublicLlmConfig {
   provider: string
   hasApiKey: boolean
@@ -60,7 +51,6 @@ export interface PublicLlmConfig {
   configured: boolean
   capabilities: LlmCapabilities
   presets: ProviderPreset[]
-  mcp: McpStatus
 }
 
 export interface LlmMessagePart {
@@ -100,18 +90,6 @@ export interface HomeSnapshotEntry {
   name: string
   size: number
   createdAt: string
-}
-
-export interface McpSnippetsResponse {
-  ok: boolean
-  enabled: boolean
-  token?: string
-  tokenSource?: string
-  endpointUrl?: string
-  snippets: {
-    streamableHttp: Record<string, unknown>
-    mcpRemote: Record<string, unknown>
-  } | null
 }
 
 export class AiClientError extends Error {
@@ -338,16 +316,6 @@ export async function testLlmConnection(
     throw new AiClientError(mapToAiUiError(data?.error ?? { code: 'NETWORK_UNREACHABLE', message: `HTTP ${res.status}` }))
   }
   return data.probe as LlmCapabilities
-}
-
-export async function fetchMcpSnippets(host: string, fetchImpl: typeof fetch = fetch): Promise<McpSnippetsResponse> {
-  const res = await fetchImpl('llmConfig.php', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
-    body: JSON.stringify({ action: 'mcp_snippet', host }),
-  })
-  return (await res.json()) as McpSnippetsResponse
 }
 
 export async function fetchHaTopology(fetchImpl: typeof fetch = fetch): Promise<HaTopology> {
