@@ -129,6 +129,11 @@ const PROVIDER_AUTO_DEFAULTS: Record<string, string> = {
  */
 export function pickAutomaticModelId(provider: string, availableModels: ModelOption[] = []): string {
   if (provider === 'opencode_go') {
+    const deepseekFlash = availableModels.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('deepseek') && l.includes('flash')
+    })
+    if (deepseekFlash) return deepseekFlash.id
     const flashPreferred = availableModels.find((m) => {
       const l = m.id.toLowerCase()
       return l.includes('flash') && (l.includes('qwen') || l.includes('glm'))

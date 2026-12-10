@@ -144,4 +144,51 @@ describe('4-layer deterministic HomeSpec validator', () => {
     expect(res.sanitized.ops.length).toBe(1)
     expect((res.sanitized.ops[0] as any).item.haEntityId).toBeUndefined()
   })
+
+  it('tolerantly normalizes cheap-model start/end wall arrays, polygon room aliases, and flat patch ops', () => {
+    const specRes = validateHomeSpec(
+      {
+        version: 1,
+        name: 'Cheap Model Home',
+        wallHeight: 2.5,
+        walls: [
+          { id: 'w1', start: [0, 0], end: [5, 0] },
+          { id: 'w2', from: { x: 5, y: 0 }, to: { x: 5, y: 4 } },
+        ],
+        rooms: [
+          { id: 'r1', name: 'Living Room', polygon: [[0, 0], [5, 0], [5, 4], [0, 4]] },
+        ],
+        openings: [],
+        items: [],
+      },
+      { catalog },
+    )
+    expect(specRes.valid).toBe(true)
+    expect(specRes.sanitized.walls).toHaveLength(2)
+    expect(specRes.sanitized.walls[0]).toMatchObject({ x1: 0, y1: 0, x2: 5, y2: 0 })
+    expect(specRes.sanitized.walls[1]).toMatchObject({ x1: 5, y1: 0, x2: 5, y2: 4 })
+    expect(specRes.sanitized.rooms[0].points).toHaveLength(4)
+
+    const patchRes = validateHomePatch(
+      {
+        summary: 'Flat ops from cheap model',
+        ops: [
+          { op: 'add_item', catalogId: 'ha_sensor_motion', name: 'Motion', x: 1, y: 2 },
+          { op: 'add_wall', start: [0, 4], end: [5, 4] },
+        ],
+      },
+      specRes.sanitized,
+      { catalog },
+    )
+    expect(patchRes.valid).toBe(true)
+    expect(patchRes.sanitized.ops).toHaveLength(2)
+    expect(patchRes.sanitized.ops[0]).toMatchObject({
+      op: 'add_item',
+      item: { catalogId: 'ha_sensor_motion', x: 1, y: 2 },
+    })
+    expect(patchRes.sanitized.ops[1]).toMatchObject({
+      op: 'add_wall',
+      wall: { x1: 0, y1: 4, x2: 5, y2: 4 },
+    })
+  })
 })

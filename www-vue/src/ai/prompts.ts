@@ -34,6 +34,40 @@ export function formatTopologyForPrompt(topology: HaTopology | null | undefined,
   return `HOME ASSISTANT AREAS: ${areasStr || 'none'}\nHOME ASSISTANT ENTITIES:\n${entityLines.join('\n')}${truncatedNote}`
 }
 
+const HOMESPEC_JSON_EXAMPLE = `REQUIRED JSON SHAPE (use these exact field names):
+{
+  "version": 1,
+  "name": "My Home",
+  "wallHeight": 2.5,
+  "rooms": [
+    { "id": "room_living", "name": "Living Room", "points": [[0, 0], [5, 0], [5, 4], [0, 4]], "haAreaId": null }
+  ],
+  "walls": [
+    { "id": "wall_n", "x1": 0, "y1": 0, "x2": 5, "y2": 0, "thickness": 0.12 },
+    { "id": "wall_e", "x1": 5, "y1": 0, "x2": 5, "y2": 4, "thickness": 0.12 },
+    { "id": "wall_s", "x1": 5, "y1": 4, "x2": 0, "y2": 4, "thickness": 0.12 },
+    { "id": "wall_w", "x1": 0, "y1": 4, "x2": 0, "y2": 0, "thickness": 0.12 }
+  ],
+  "openings": [
+    { "id": "door_1", "wallId": "wall_e", "catalogId": "eTeks#door", "offset": 0.5 }
+  ],
+  "items": [
+    { "id": "item_1", "catalogId": "eTeks#sofa", "name": "Sofa", "x": 2.5, "y": 1.0, "elevation": 0, "angleDeg": 0, "haEntityId": null },
+    { "id": "item_2", "catalogId": "ha_light_ceiling", "name": "Living Room Ceiling", "x": 2.5, "y": 2.0, "elevation": 2.4, "angleDeg": 0, "haEntityId": null }
+  ]
+}`
+
+const HOMEPATCH_JSON_EXAMPLE = `REQUIRED JSON SHAPE (always nest item/wall/room/opening inside the op):
+{
+  "summary": "Added motion sensor near living room entrance",
+  "ops": [
+    {
+      "op": "add_item",
+      "item": { "id": "item_motion_1", "catalogId": "ha_sensor_motion", "name": "Entrance Motion Sensor", "x": 0.4, "y": 2.0, "elevation": 2.2, "angleDeg": 90, "haEntityId": null }
+    }
+  ]
+}`
+
 export function buildHomeSpecMessages(params: {
   userPrompt: string
   catalog: CatalogIndex
@@ -54,6 +88,7 @@ export function buildHomeSpecMessages(params: {
     'You are an expert smart-home architect for HASweetHome3D.',
     'Generate a clean, realistic, watertight floor plan as a single raw JSON object conforming to HomeSpec.',
     COORDINATE_RULES,
+    HOMESPEC_JSON_EXAMPLE,
     params.catalog.toCompactPromptTable(),
     formatTopologyForPrompt(filteredTopology),
     'Return ONLY valid JSON (no markdown fences, no commentary).',
@@ -82,6 +117,7 @@ export function buildHomePatchMessages(params: {
     'Respond with a minimal JSON HomePatch `{ "summary": "...", "ops": [...] }` modifying ONLY what the user asked for.',
     'Valid ops: add_room, update_room, remove_room, add_wall, update_wall, remove_wall, add_opening, add_item, update_item, remove_item, bind_ha_entity.',
     COORDINATE_RULES,
+    HOMEPATCH_JSON_EXAMPLE,
     params.catalog.toCompactPromptTable(),
     formatTopologyForPrompt(params.topology),
     'Return ONLY valid JSON.',

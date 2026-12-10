@@ -56,6 +56,57 @@ function hypot(dx: number, dy: number): number {
   return Math.sqrt(dx * dx + dy * dy)
 }
 
+/**
+ * Tolerantly extract wall endpoints from canonical { x1, y1, x2, y2 } as well as
+ * common cheap-model variants like { start: [x1, y1], end: [x2, y2] }, { from, to },
+ * or { xStart, yStart, xEnd, yEnd }.
+ */
+function extractWallCoords(wo: Record<string, unknown>): { x1: number; y1: number; x2: number; y2: number } | null {
+  if (isFiniteNum(wo.x1) && isFiniteNum(wo.y1) && isFiniteNum(wo.x2) && isFiniteNum(wo.y2)) {
+    return { x1: wo.x1, y1: wo.y1, x2: wo.x2, y2: wo.y2 }
+  }
+  if (isFiniteNum(wo.xStart) && isFiniteNum(wo.yStart) && isFiniteNum(wo.xEnd) && isFiniteNum(wo.yEnd)) {
+    return { x1: wo.xStart, y1: wo.yStart, x2: wo.xEnd, y2: wo.yEnd }
+  }
+  const readPt = (val: unknown): [number, number] | null => {
+    if (Array.isArray(val) && val.length >= 2 && isFiniteNum(val[0]) && isFiniteNum(val[1])) {
+      return [val[0], val[1]]
+    }
+    if (val && typeof val === 'object') {
+      const o = val as Record<string, unknown>
+      if (isFiniteNum(o.x) && isFiniteNum(o.y)) return [o.x, o.y]
+    }
+    return null
+  }
+  const s = readPt(wo.start) ?? readPt(wo.from)
+  const e = readPt(wo.end) ?? readPt(wo.to)
+  if (s && e) {
+    return { x1: s[0], y1: s[1], x2: e[0], y2: e[1] }
+  }
+  if (Array.isArray(wo.points) && wo.points.length >= 2) {
+    const p0 = readPt(wo.points[0])
+    const p1 = readPt(wo.points[1])
+    if (p0 && p1) return { x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] }
+  }
+  return null
+}
+
+function extractRoomPoints(ro: Record<string, unknown>): [number, number][] {
+  const rawPts = Array.isArray(ro.points) ? ro.points : Array.isArray(ro.polygon) ? ro.polygon : []
+  const pts: [number, number][] = []
+  for (const p of rawPts) {
+    if (Array.isArray(p) && p.length >= 2 && isFiniteNum(p[0]) && isFiniteNum(p[1])) {
+      pts.push([round3(p[0]), round3(p[1])])
+    } else if (p && typeof p === 'object') {
+      const o = p as Record<string, unknown>
+      if (isFiniteNum(o.x) && isFiniteNum(o.y)) {
+        pts.push([round3(o.x), round3(o.y)])
+      }
+    }
+  }
+  return pts
+}
+
 function snapEndpoints(walls: HomeWallSpec[], tolM: number): { walls: HomeWallSpec[]; snappedCount: number } {
   const anchors: { x: number; y: number }[] = []
   let snappedCount = 0
@@ -171,12 +222,13 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
     }
     const wo = w as Record<string, unknown>
     const id = typeof wo.id === 'string' && wo.id.trim() ? wo.id.trim() : `wall_${idx + 1}`
-    if (!isFiniteNum(wo.x1) || !isFiniteNum(wo.y1) || !isFiniteNum(wo.x2) || !isFiniteNum(wo.y2)) {
+    const coords = extractWallCoords(wo)
+    if (!coords) {
       errors.push({ layer: 1, severity: 'error', path: `walls[${idx}]`, message: `Wall '${id}' has non-finite coordinates.` })
       droppedCount++
       return
     }
-    const len = hypot(wo.x2 - wo.x1, wo.y2 - wo.y1)
+    const len = hypot(coords.x2 - coords.x1, coords.y2 - coords.y1)
     if (len < 0.1) {
       errors.push({ layer: 3, severity: 'error', path: `walls[${idx}]`, message: `Wall '${id}' is shorter than 0.10m (${len.toFixed(2)}m).` })
       droppedCount++
@@ -193,10 +245,10 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
       : wallHeight
     validWalls.push({
       id,
-      x1: wo.x1,
-      y1: wo.y1,
-      x2: wo.x2,
-      y2: wo.y2,
+      x1: coords.x1,
+      y1: coords.y1,
+      x2: coords.x2,
+      y2: coords.y2,
       thickness: round3(thickness),
       height: round3(height),
       levelId: typeof wo.levelId === 'string' ? wo.levelId : null,
@@ -226,13 +278,7 @@ export function validateHomeSpec(raw: unknown, opts: ValidateOptions): Validatio
     const ro = r as Record<string, unknown>
     const id = typeof ro.id === 'string' && ro.id.trim() ? ro.id.trim() : `room_${idx + 1}`
     const rName = typeof ro.name === 'string' && ro.name.trim() ? ro.name.trim() : `Room ${idx + 1}`
-    const rawPts = Array.isArray(ro.points) ? ro.points : []
-    const pts: [number, number][] = []
-    for (const p of rawPts) {
-      if (Array.isArray(p) && p.length >= 2 && isFiniteNum(p[0]) && isFiniteNum(p[1])) {
-        pts.push([round3(p[0]), round3(p[1])])
-      }
-    }
+    const pts = extractRoomPoints(ro)
     // Strip duplicate closing vertex if last == first
     if (pts.length >= 4) {
       const first = pts[0]
@@ -519,8 +565,8 @@ export function validateHomePatch(
     const op = opRaw as Record<string, unknown>
     const kind = typeof op.op === 'string' ? op.op : ''
 
-    if (kind === 'add_item' && op.item && typeof op.item === 'object') {
-      const it = op.item as Record<string, unknown>
+    if (kind === 'add_item') {
+      const it = (op.item && typeof op.item === 'object' ? op.item : op) as Record<string, unknown>
       const cid = opts.catalog.resolveId(String(it.catalogId ?? ''))
       if (!cid) {
         warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}]`, message: `Dropped add_item with unknown catalogId '${String(it.catalogId ?? '')}'.` })
@@ -592,8 +638,8 @@ export function validateHomePatch(
       return
     }
 
-    if (kind === 'add_opening' && op.opening && typeof op.opening === 'object') {
-      const oo = op.opening as Record<string, unknown>
+    if (kind === 'add_opening') {
+      const oo = (op.opening && typeof op.opening === 'object' ? op.opening : op) as Record<string, unknown>
       const cid = opts.catalog.resolveId(String(oo.catalogId ?? 'eTeks#door'))
       if (!cid) {
         warnings.push({ layer: 2, severity: 'warning', path: `ops[${idx}]`, message: `Dropped add_opening with unknown catalogId.` })
@@ -616,15 +662,9 @@ export function validateHomePatch(
       return
     }
 
-    if (kind === 'add_room' && op.room && typeof op.room === 'object') {
-      const ro = op.room as Record<string, unknown>
-      const rawPts = Array.isArray(ro.points) ? ro.points : []
-      const pts: [number, number][] = []
-      for (const p of rawPts) {
-        if (Array.isArray(p) && p.length >= 2 && isFiniteNum(p[0]) && isFiniteNum(p[1])) {
-          pts.push([round3(p[0]), round3(p[1])])
-        }
-      }
+    if (kind === 'add_room') {
+      const ro = (op.room && typeof op.room === 'object' ? op.room : op) as Record<string, unknown>
+      const pts = extractRoomPoints(ro)
       if (pts.length < 3) {
         errors.push({ layer: 3, severity: 'error', path: `ops[${idx}].room.points`, message: 'add_room requires at least 3 valid polygon points.' })
         droppedCount++
@@ -660,14 +700,15 @@ export function validateHomePatch(
       return
     }
 
-    if (kind === 'add_wall' && op.wall && typeof op.wall === 'object') {
-      const wo = op.wall as Record<string, unknown>
-      if (!isFiniteNum(wo.x1) || !isFiniteNum(wo.y1) || !isFiniteNum(wo.x2) || !isFiniteNum(wo.y2)) {
+    if (kind === 'add_wall') {
+      const wo = (op.wall && typeof op.wall === 'object' ? op.wall : op) as Record<string, unknown>
+      const coords = extractWallCoords(wo)
+      if (!coords) {
         errors.push({ layer: 1, severity: 'error', path: `ops[${idx}].wall`, message: 'add_wall requires finite x1, y1, x2, y2.' })
         droppedCount++
         return
       }
-      if (hypot(wo.x2 - wo.x1, wo.y2 - wo.y1) < 0.1) {
+      if (hypot(coords.x2 - coords.x1, coords.y2 - coords.y1) < 0.1) {
         errors.push({ layer: 3, severity: 'error', path: `ops[${idx}].wall`, message: 'add_wall length must be >= 0.10m.' })
         droppedCount++
         return
@@ -676,10 +717,10 @@ export function validateHomePatch(
         op: 'add_wall',
         wall: {
           id: typeof wo.id === 'string' && wo.id.trim() ? wo.id.trim() : `wall_patch_${idx + 1}`,
-          x1: round3(wo.x1),
-          y1: round3(wo.y1),
-          x2: round3(wo.x2),
-          y2: round3(wo.y2),
+          x1: round3(coords.x1),
+          y1: round3(coords.y1),
+          x2: round3(coords.x2),
+          y2: round3(coords.y2),
           thickness: isFiniteNum(wo.thickness) ? round3(Math.max(0.05, Math.min(0.6, wo.thickness))) : HOMESPEC_COORDINATE_CONTRACT.defaultWallThicknessM,
           height: isFiniteNum(wo.height) ? round3(Math.max(0.5, Math.min(6.0, wo.height))) : wallHeight,
           levelId: typeof wo.levelId === 'string' ? wo.levelId : null,

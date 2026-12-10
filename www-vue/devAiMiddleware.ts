@@ -83,6 +83,11 @@ function getKeyLookupProviders(provider: string): string[] {
 
 export function pickAutoModel(provider: string, models: Array<{ id: string }>): string {
   if (provider === 'opencode_go') {
+    const deepseekFlash = models.find((m) => {
+      const l = m.id.toLowerCase()
+      return l.includes('deepseek') && l.includes('flash')
+    })
+    if (deepseekFlash) return deepseekFlash.id
     const flashPreferred = models.find((m) => {
       const l = m.id.toLowerCase()
       return l.includes('flash') && (l.includes('qwen') || l.includes('glm'))

@@ -320,6 +320,13 @@ class LlmClient
             foreach ($models as $m) {
                 $id = trim((string)($m['id'] ?? ''));
                 $lower = strtolower($id);
+                if ($id !== '' && str_contains($lower, 'deepseek') && str_contains($lower, 'flash')) {
+                    return $id;
+                }
+            }
+            foreach ($models as $m) {
+                $id = trim((string)($m['id'] ?? ''));
+                $lower = strtolower($id);
                 if ($id !== '' && str_contains($lower, 'flash') && (str_contains($lower, 'qwen') || str_contains($lower, 'glm'))) {
                     return $id;
                 }
