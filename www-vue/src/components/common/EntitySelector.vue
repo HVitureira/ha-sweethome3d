@@ -479,17 +479,17 @@ void loadEntities()
   box-sizing: border-box;
 }
 
-.entity-selector__dropdown--dark {
+.entity-selector__dropdown.entity-selector__dropdown--dark {
   background: #161830;
   border: 1px solid #444d82;
   color: #eef2ff;
 }
 
-.entity-selector__dropdown--dark * {
+.entity-selector__dropdown.entity-selector__dropdown--dark * {
   color: inherit;
 }
 
-.entity-selector__dropdown--dark .entity-selector__option {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__option {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -498,28 +498,29 @@ void loadEntities()
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
+  background: transparent;
 }
 
-.entity-selector__dropdown--dark .entity-selector__option:hover,
-.entity-selector__dropdown--dark .entity-selector__option--active {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__option:hover,
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__option--active {
   background: #283366;
 }
 
-.entity-selector__dropdown--dark .entity-selector__id {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__id {
   font-family: 'Menlo', 'Consolas', monospace;
   font-size: 12px;
   color: #eef2ff;
   flex-shrink: 0;
 }
 
-.entity-selector__dropdown--dark .entity-selector__name {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__name {
   color: #9eb0df;
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.entity-selector__dropdown--dark .entity-selector__fallback-note {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__fallback-note {
   padding: 6px 10px;
   font-size: 11px;
   color: #fde68a;
@@ -531,7 +532,7 @@ void loadEntities()
   gap: 8px;
 }
 
-.entity-selector__dropdown--dark .entity-selector__message {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__message {
   padding: 8px 10px;
   font-size: 12px;
   color: #b4c0e8;
@@ -541,7 +542,7 @@ void loadEntities()
   gap: 8px;
 }
 
-.entity-selector__dropdown--dark .entity-selector__retry-link {
+.entity-selector__dropdown.entity-selector__dropdown--dark .entity-selector__retry-link {
   background: none;
   border: none;
   color: #8ab4ff;
