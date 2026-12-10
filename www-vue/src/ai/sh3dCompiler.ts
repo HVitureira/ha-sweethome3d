@@ -482,18 +482,31 @@ export function compileHomePatchToSh3d(
   let updatedItems = 0
   let removedCount = 0
 
-  const findLivePiece = (id: string): SH3DFurniture | undefined =>
-    (home.getFurniture?.() ?? []).find(
-      (p) => p.getProperty?.('aiItemId') === id || p.getId?.() === id || p.getName?.() === id,
+  const findLivePiece = (id: string): SH3DFurniture | undefined => {
+    const pieces = home.getFurniture?.() ?? []
+    return (
+      pieces.find((p) => p.getProperty?.('aiItemId') === id) ??
+      pieces.find((p) => p.getId?.() === id) ??
+      pieces.find((p) => p.getName?.() === id)
     )
+  }
 
-  const findLiveWall = (id: string): SH3DWall | undefined =>
-    (home.getWalls?.() ?? []).find((w) => w.getProperty?.('aiItemId') === id || w.getId?.() === id)
-
-  const findLiveRoom = (id: string): SH3DRoom | undefined =>
-    (home.getRooms?.() ?? []).find(
-      (r) => r.getProperty?.('aiItemId') === id || r.getId?.() === id || r.getName?.() === id,
+  const findLiveWall = (id: string): SH3DWall | undefined => {
+    const walls = home.getWalls?.() ?? []
+    return (
+      walls.find((w) => w.getProperty?.('aiItemId') === id) ??
+      walls.find((w) => w.getId?.() === id)
     )
+  }
+
+  const findLiveRoom = (id: string): SH3DRoom | undefined => {
+    const rooms = home.getRooms?.() ?? []
+    return (
+      rooms.find((r) => r.getProperty?.('aiItemId') === id) ??
+      rooms.find((r) => r.getId?.() === id) ??
+      rooms.find((r) => r.getName?.() === id)
+    )
+  }
 
   for (const op of patch.ops) {
     switch (op.op) {

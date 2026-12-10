@@ -33,12 +33,18 @@ class ToolSearch
         'tamper',
     ];
 
-    private static function isAuthorableEntity(array $entity): bool
+    private static function resolveEntityDomain(array $entity): string
     {
         $domain = strtolower((string)($entity['domain'] ?? ''));
         if ($domain === '' && isset($entity['entity_id']) && str_contains((string)$entity['entity_id'], '.')) {
             $domain = strtolower(explode('.', (string)$entity['entity_id'], 2)[0]);
         }
+        return $domain;
+    }
+
+    private static function isAuthorableEntity(array $entity): bool
+    {
+        $domain = self::resolveEntityDomain($entity);
         if (!in_array($domain, self::SUPPORTED_DOMAINS, true)) {
             return false;
         }
@@ -147,7 +153,7 @@ class ToolSearch
                 'type' => 'function',
                 'function' => [
                     'name' => 'search_catalog',
-                    'description' => 'Search the 113-item SweetHome3D + HA smart-device furniture catalog.',
+                    'description' => 'Search the SweetHome3D + HA smart-device furniture catalog (dimensions & elevations in meters).',
                     'parameters' => [
                         'type' => 'object',
                         'properties' => [
@@ -229,7 +235,7 @@ class ToolSearch
             if ($areaFilter !== null && strtolower((string)($e['area_id'] ?? '')) !== $areaFilter) {
                 continue;
             }
-            if ($domainFilter !== null && strtolower((string)($e['domain'] ?? '')) !== $domainFilter) {
+            if ($domainFilter !== null && self::resolveEntityDomain($e) !== $domainFilter) {
                 continue;
             }
             $doc = implode(' ', [

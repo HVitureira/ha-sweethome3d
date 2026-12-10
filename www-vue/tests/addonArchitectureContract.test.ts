@@ -88,5 +88,10 @@ describe('HASweetHome3D add-on architectural invariants contract', () => {
     expect(toolSearch).not.toContain("'widthCm'")
     expect(toolSearch).toContain('SUPPORTED_DOMAINS')
     expect(toolSearch).toContain('DIAGNOSTIC_DEVICE_CLASSES')
+    expect(toolSearch).toContain('resolveEntityDomain')
+
+    const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf-8')
+    expect(readme).not.toContain('/llms.txt')
+    expect(readme).not.toContain('mcp.php')
   })
 })

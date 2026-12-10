@@ -354,6 +354,79 @@ export function extractHomeSpecFromLiveHome(home: SH3DHome | null | undefined): 
   }
 }
 
+export interface SelectedFurnitureContext {
+  id: string
+  name: string
+  catalogId: string
+  x: number
+  y: number
+  elevation: number
+  haEntityId?: string | null
+}
+
+/**
+ * Extract structured context for currently selected furniture pieces on the live
+ * SweetHome3D canvas, skipping non-furniture selections (walls, rooms, labels)
+ * and matching exact IDs produced by `extractHomeSpecFromLiveHome(home)`.
+ */
+export function extractSelectedItemsContext(home: SH3DHome | null | undefined): {
+  names: string[]
+  items: SelectedFurnitureContext[]
+} {
+  if (!home) return { names: [], items: [] }
+  const scale = HOMESPEC_COORDINATE_CONTRACT.sh3dScaleFactor
+  const selected = home.getSelectedItems?.() ?? []
+  const allFurniture = home.getFurniture?.() ?? []
+  const furnitureIndex = new Map<unknown, number>()
+  allFurniture.forEach((p, idx) => furnitureIndex.set(p, idx))
+
+  const allRooms = new Set<unknown>(home.getRooms?.() ?? [])
+  const allWalls = new Set<unknown>(home.getWalls?.() ?? [])
+
+  const names: string[] = []
+  const items: SelectedFurnitureContext[] = []
+
+  selected.forEach((raw) => {
+    if (allWalls.has(raw)) {
+      const w = raw as unknown as SH3DWall
+      const wid = w.getProperty?.('aiItemId') || w.getId?.()
+      names.push(wid ? `Wall (${wid})` : 'Wall')
+      return
+    }
+    if (allRooms.has(raw)) {
+      const r = raw as unknown as SH3DRoom
+      names.push(r.getName?.() || 'Room')
+      return
+    }
+    const piece = raw as SH3DFurniture
+    const idx = furnitureIndex.get(piece)
+    // Skip unknown non-furniture objects (e.g., labels/dimension lines) that lack furniture position APIs
+    if (idx === undefined && typeof piece.getX !== 'function' && typeof piece.getCatalogId !== 'function') {
+      const label = piece.getName?.()
+      if (label) names.push(label)
+      return
+    }
+    const catalogId = resolvePieceCatalogId(piece)
+    const id =
+      piece.getProperty?.('aiItemId') ||
+      piece.getId?.() ||
+      (idx !== undefined ? `item_${idx}` : piece.getName?.() || `selected_${items.length + 1}`)
+    const name = piece.getName?.() || catalogId || 'Item'
+    names.push(name)
+    items.push({
+      id,
+      name,
+      catalogId,
+      x: round3((piece.getX?.() ?? 0) / scale),
+      y: round3((piece.getY?.() ?? 0) / scale),
+      elevation: round3((piece.getElevation?.() ?? 0) / scale),
+      haEntityId: piece.getProperty?.('haEntityId') ?? piece.properties?.haEntityId ?? null,
+    })
+  })
+
+  return { names, items }
+}
+
 /**
  * Apply a HomePatch immutably to a HomeSpec (for 2D blueprint diff preview & validation).
  */
@@ -364,6 +437,11 @@ export function applyHomePatchToSpec(spec: HomeSpec, patch: HomePatch): HomeSpec
     walls: spec.walls.map((w) => ({ ...w })),
     openings: spec.openings.map((o) => ({ ...o })),
     items: spec.items.map((i) => ({ ...i })),
+  }
+
+  const findItemIdx = (idOrName: string): number => {
+    const byId = next.items.findIndex((it) => it.id === idOrName)
+    return byId !== -1 ? byId : next.items.findIndex((it) => it.name === idOrName)
   }
 
   for (const op of patch.ops) {
@@ -397,15 +475,17 @@ export function applyHomePatchToSpec(spec: HomeSpec, patch: HomePatch): HomeSpec
         next.items.push({ ...op.item })
         break
       case 'update_item': {
-        const idx = next.items.findIndex((it) => it.id === op.id)
-        if (idx !== -1) next.items[idx] = { ...next.items[idx], ...op.item, id: op.id }
+        const idx = findItemIdx(op.id)
+        if (idx !== -1) next.items[idx] = { ...next.items[idx], ...op.item, id: next.items[idx].id }
         break
       }
-      case 'remove_item':
-        next.items = next.items.filter((it) => it.id !== op.id)
+      case 'remove_item': {
+        const idx = findItemIdx(op.id)
+        if (idx !== -1) next.items.splice(idx, 1)
         break
+      }
       case 'bind_ha_entity': {
-        const idx = next.items.findIndex((it) => it.id === op.itemId)
+        const idx = findItemIdx(op.itemId)
         if (idx !== -1) {
           next.items[idx] = {
             ...next.items[idx],

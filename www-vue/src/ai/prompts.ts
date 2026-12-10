@@ -167,10 +167,11 @@ export function filterTopologyBySelectedAreas(
     return topology
   }
   const allowed = new Set(selectedAreaIds)
-  const isStrictSubset = topology.areas.length > 0 && allowed.size < topology.areas.length
+  const matchedAreas = topology.areas.filter((a) => allowed.has(a.area_id))
+  const isStrictSubset = topology.areas.length > 0 && matchedAreas.length < topology.areas.length
   return {
     ...topology,
-    areas: topology.areas.filter((a) => allowed.has(a.area_id)),
+    areas: matchedAreas,
     devices: topology.devices.filter((d) =>
       isStrictSubset ? Boolean(d.area_id && allowed.has(d.area_id)) : !d.area_id || allowed.has(d.area_id),
     ),
@@ -285,18 +286,32 @@ export function buildHomePatchMessages(params: {
 
   const messages: LlmMessage[] = [{ role: 'system', content: system }]
 
-  // Include last 4 compact turns for follow-up pronoun/relative references
-  const history = (params.recentTurns ?? []).slice(-4)
-  for (const turn of history) {
-    if (!turn.text.trim()) continue
-    if (turn.role === 'user') {
-      messages.push({ role: 'user', content: turn.text.trim() })
+  // Include last 4 compact turns normalized to strict user/assistant alternation
+  // (starts with user, ends with assistant before appending the new user message)
+  // so Anthropic Messages API and strict OpenAI-compat servers never reject the transcript.
+  const rawHistory = (params.recentTurns ?? []).slice(-4)
+  const normalizedHistory: LlmMessage[] = []
+  for (const turn of rawHistory) {
+    const trimmed = turn.text.trim()
+    if (!trimmed) continue
+    const content =
+      turn.role === 'assistant' && turn.opTargets && turn.opTargets.length > 0
+        ? `${trimmed} [ops: ${turn.opTargets.join(', ')}]`
+        : trimmed
+    if (normalizedHistory.length === 0 && turn.role !== 'user') {
+      continue
+    }
+    const prev = normalizedHistory[normalizedHistory.length - 1]
+    if (prev && prev.role === turn.role && typeof prev.content === 'string') {
+      prev.content = `${prev.content}\n${content}`
     } else {
-      const opsNote =
-        turn.opTargets && turn.opTargets.length > 0 ? ` [ops: ${turn.opTargets.join(', ')}]` : ''
-      messages.push({ role: 'assistant', content: `${turn.text.trim()}${opsNote}` })
+      normalizedHistory.push({ role: turn.role, content })
     }
   }
+  while (normalizedHistory.length > 0 && normalizedHistory[normalizedHistory.length - 1].role === 'user') {
+    normalizedHistory.pop()
+  }
+  messages.push(...normalizedHistory)
 
   const user = [
     buildCompactHomeSummary(params.currentSpec),

@@ -264,4 +264,49 @@ describe('4-layer deterministic HomeSpec validator', () => {
     expect(updOp.item.controlsEntityId).toBe('light.real_lamp')
     expect(updOp.item.switchType).toBe('pressure')
   })
+
+  it('strips hallucinated controlsEntityId in bind_ha_entity and prioritizes exact id over name in update_item', () => {
+    const baseSpec = {
+      version: 1,
+      name: 'Priority Test',
+      wallHeight: 2.5,
+      rooms: [],
+      walls: [],
+      openings: [],
+      items: [
+        { id: 'item_a', catalogId: 'eTeks#sofa', name: 'bulb_target', x: 1, y: 1, elevation: 0 },
+        { id: 'bulb_target', catalogId: 'ha_light_bulb', name: 'Ceiling Bulb', x: 2, y: 2, elevation: 2.25 },
+      ],
+    }
+
+    const res = validateHomePatch(
+      {
+        summary: 'Bind switch & raise bulb',
+        ops: [
+          {
+            op: 'bind_ha_entity',
+            itemId: 'item_a',
+            haEntityId: 'switch.real_wall',
+            controlsEntityId: 'light.hallucinated_target',
+          },
+          {
+            op: 'update_item',
+            id: 'bulb_target',
+            item: { elevation: 2.5 },
+          },
+        ],
+      },
+      baseSpec,
+      { catalog, validHaEntityIds: new Set(['switch.real_wall']) },
+    )
+
+    expect(res.valid).toBe(true)
+    const bindOp = res.sanitized.ops[0] as Extract<(typeof res.sanitized.ops)[number], { op: 'bind_ha_entity' }>
+    expect(bindOp.haEntityId).toBe('switch.real_wall')
+    expect(bindOp.controlsEntityId).toBeNull()
+
+    // Must match bulb_target (ha_light_bulb: 2.5 - 0.12 - 0.08 = 2.3), NOT item_a (eTeks#sofa: 2.5 - 0.85 = 1.65)!
+    const updOp = res.sanitized.ops[1] as Extract<(typeof res.sanitized.ops)[number], { op: 'update_item' }>
+    expect(updOp.item.elevation).toBe(2.3)
+  })
 })

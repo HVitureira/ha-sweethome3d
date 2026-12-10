@@ -8,6 +8,7 @@ import { autoPlaceHaDevicesIntoSpec } from '@/ai/haMatcher'
 import {
   applyHomePatchToSpec,
   extractHomeSpecFromLiveHome,
+  extractSelectedItemsContext,
   HOME_PATCH_JSON_SCHEMA,
   type HomePatch,
   type HomePatchOp,
@@ -45,38 +46,11 @@ const selectedNames = ref<string[]>([])
 const selectedContexts = ref<SelectedItemContext[]>([])
 let selectionPollId: ReturnType<typeof setInterval> | null = null
 
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000
-}
-
 function refreshSelectedNames() {
   const home = getActiveSh3dHome(window.application)
-  const items = home?.getSelectedItems?.() ?? []
-  selectedNames.value = items
-    .map((i) => i.getName?.() || i.getCatalogId?.() || 'Item')
-    .filter(Boolean)
-  selectedContexts.value = items.map((i, idx) => {
-    const piece = i as SH3DFurniture
-    const id =
-      piece.getProperty?.('aiItemId') ||
-      piece.getId?.() ||
-      piece.getName?.() ||
-      `selected_${idx + 1}`
-    const catalogId =
-      piece.getCatalogId?.() ||
-      piece.getProperty?.('catalogId') ||
-      piece.properties?.catalogId ||
-      ''
-    return {
-      id,
-      name: piece.getName?.() || catalogId || 'Item',
-      catalogId,
-      x: round3((piece.getX?.() ?? 0) / 100),
-      y: round3((piece.getY?.() ?? 0) / 100),
-      elevation: round3((piece.getElevation?.() ?? 0) / 100),
-      haEntityId: piece.getProperty?.('haEntityId') ?? piece.properties?.haEntityId ?? null,
-    }
-  })
+  const extracted = extractSelectedItemsContext(home)
+  selectedNames.value = extracted.names
+  selectedContexts.value = extracted.items
 }
 
 function stopSelectionPolling() {

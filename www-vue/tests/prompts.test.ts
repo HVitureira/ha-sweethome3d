@@ -3,11 +3,16 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { buildCatalogIndexFromJson } from '../src/ai/catalogIndex'
 import type { HaTopology } from '../src/ai/haMatcher'
-import type { HomeSpec } from '../src/ai/homeSpec'
+import {
+  applyHomePatchToSpec,
+  extractSelectedItemsContext,
+  type HomeSpec,
+} from '../src/ai/homeSpec'
 import { runTwoStageVisionPipeline } from '../src/ai/multimodal'
 import {
   buildHomePatchMessages,
   buildHomeSpecMessages,
+  filterTopologyBySelectedAreas,
   formatTopologyForPrompt,
   HOMESPEC_JSON_EXAMPLE,
 } from '../src/ai/prompts'
@@ -263,5 +268,90 @@ describe('calibrated AI authoring prompts & multimodal grounding', () => {
     expect(photoRes.spec.items.some((i) => i.haEntityId === 'light.garage_bulb')).toBe(false)
     expect(photoRes.spec.items.some((i) => i.haEntityId === 'switch.unassigned_plug')).toBe(false)
     expect(photoRes.spec.items.some((i) => i.haEntityId === 'light.living_ceiling')).toBe(true)
+  })
+
+  it('normalizes malformed recentTurns to strict user/assistant alternation (Anthropic-safe) and treats unknown area IDs as strict subsets', () => {
+    const filtered = filterTopologyBySelectedAreas(richTopology, ['living_room', 'deleted_area_id'])
+    expect(filtered?.areas.map((a) => a.area_id)).toEqual(['living_room'])
+    expect(filtered?.entities.some((e) => e.entity_id === 'switch.unassigned_plug')).toBe(false)
+
+    const currentSpec: HomeSpec = {
+      version: 1,
+      name: 'Demo',
+      wallHeight: 2.5,
+      rooms: [],
+      walls: [],
+      openings: [],
+      items: [],
+    }
+    const msgs = buildHomePatchMessages({
+      userInstruction: 'Move it',
+      currentSpec,
+      recentTurns: [
+        { role: 'assistant', text: 'Orphan assistant reply' },
+        { role: 'user', text: 'First ask' },
+        { role: 'assistant', text: 'First answer' },
+        { role: 'user', text: 'Dangling user turn without reply' },
+      ],
+      catalog,
+      topology: richTopology,
+    })
+    // Must strictly alternate after system: user, assistant, user (current)
+    expect(msgs.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
+    expect(msgs[1].content).toBe('First ask')
+    expect(msgs[2].content).toBe('First answer')
+  })
+
+  it('extracts selected furniture with exact HomeSpec IDs and excludes selected walls/rooms from furniture context', () => {
+    const wallObj = { getId: () => 'w1', getProperty: () => 'wall_1' } as unknown as SH3DWall
+    const roomObj = { getName: () => 'Living Room', getPoints: () => [] } as unknown as SH3DRoom
+    const manualPiece = {
+      getName: () => 'Smart Light Bulb',
+      getCatalogId: () => 'ha_light_bulb',
+      getX: () => 250,
+      getY: () => 200,
+      getElevation: () => 225,
+      getProperty: (k: string) => (k === 'haEntityId' ? 'light.living_ceiling' : null),
+    } as unknown as SH3DFurniture
+    const otherPiece = { getName: () => 'Sofa', getCatalogId: () => 'eTeks#sofa' } as unknown as SH3DFurniture
+
+    const mockHome = {
+      getWalls: () => [wallObj],
+      getRooms: () => [roomObj],
+      getFurniture: () => [otherPiece, manualPiece],
+      getSelectedItems: () => [wallObj, roomObj, manualPiece] as unknown as SH3DFurniture[],
+    } as unknown as SH3DHome
+
+    const ctx = extractSelectedItemsContext(mockHome)
+    expect(ctx.names).toEqual(['Wall (wall_1)', 'Living Room', 'Smart Light Bulb'])
+    expect(ctx.items).toHaveLength(1)
+    expect(ctx.items[0]).toMatchObject({
+      id: 'item_1', // matches extractHomeSpecFromLiveHome index!
+      name: 'Smart Light Bulb',
+      catalogId: 'ha_light_bulb',
+      x: 2.5,
+      y: 2,
+      elevation: 2.25,
+      haEntityId: 'light.living_ceiling',
+    })
+
+    // applyHomePatchToSpec resolves exact id before name when updating
+    const patched = applyHomePatchToSpec(
+      {
+        version: 1,
+        name: 'Dup',
+        wallHeight: 2.5,
+        rooms: [],
+        walls: [],
+        openings: [],
+        items: [
+          { id: 'item_0', catalogId: 'eTeks#sofa', name: 'item_1', x: 1, y: 1 },
+          { id: 'item_1', catalogId: 'ha_light_bulb', name: 'Bulb', x: 2, y: 2, elevation: 2.25 },
+        ],
+      },
+      { summary: 'lower bulb', ops: [{ op: 'update_item', id: 'item_1', item: { elevation: 2.1 } }] },
+    )
+    expect(patched.items[0].elevation).toBeUndefined()
+    expect(patched.items[1].elevation).toBe(2.1)
   })
 })

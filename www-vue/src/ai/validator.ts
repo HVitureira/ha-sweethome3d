@@ -666,7 +666,7 @@ export function validateHomePatch(
     }
 
     if (kind === 'bind_ha_entity') {
-      const itemId = typeof op.itemId === 'string' ? op.itemId : typeof op.id === 'string' ? op.id : ''
+      const itemId = typeof op.itemId === 'string' ? op.itemId.trim() : typeof op.id === 'string' ? op.id.trim() : ''
       const haEntityId = typeof op.haEntityId === 'string' ? op.haEntityId.trim() : ''
       if (!itemId || !haEntityId) {
         errors.push({ layer: 1, severity: 'error', path: `ops[${idx}]`, message: 'bind_ha_entity requires itemId and haEntityId.' })
@@ -678,11 +678,22 @@ export function validateHomePatch(
         droppedCount++
         return
       }
+      let controlsEntityId =
+        typeof op.controlsEntityId === 'string' && op.controlsEntityId.trim() ? op.controlsEntityId.trim() : null
+      if (controlsEntityId && opts.validHaEntityIds && opts.validHaEntityIds.size > 0 && !opts.validHaEntityIds.has(controlsEntityId)) {
+        warnings.push({
+          layer: 2,
+          severity: 'warning',
+          path: `ops[${idx}].controlsEntityId`,
+          message: `Stripped unknown controlsEntityId '${controlsEntityId}'.`,
+        })
+        controlsEntityId = null
+      }
       validOps.push({
         op: 'bind_ha_entity',
         itemId,
         haEntityId,
-        controlsEntityId: typeof op.controlsEntityId === 'string' ? op.controlsEntityId : null,
+        controlsEntityId,
         switchType: op.switchType === 'regular' || op.switchType === 'pressure' ? op.switchType : null,
       })
       return
@@ -796,7 +807,9 @@ export function validateHomePatch(
       const targetId = op.id.trim()
       const io = op.item as Record<string, unknown>
       const partial: Partial<HomeItemSpec> = {}
-      const existingItem = currentSpec.items.find((it) => it.id === targetId || it.name === targetId)
+      const existingItem =
+        currentSpec.items.find((it) => it.id === targetId) ??
+        currentSpec.items.find((it) => it.name === targetId)
       const existingCat = existingItem ? opts.catalog.get(existingItem.catalogId) : undefined
 
       if (typeof io.name === 'string' && io.name.trim()) partial.name = io.name.trim()

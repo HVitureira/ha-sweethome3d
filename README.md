@@ -120,7 +120,7 @@ emulated by Vite middleware using `test-data/`.
 To enable the HA entity selector in dev mode, configure your HA address and
 long-lived access token in the Settings tab of the app (or `test-data/ha-config.json`).
 
-To test the **AI Authoring Assistant** in `npm run dev` without Docker, configure a provider in the in-app **Settings** tab (saved to gitignored `.llm-dev-config.json`) or export environment variables (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`) before running `npm run dev`. `devAiMiddleware.ts` emulates `llmConfig.php`, `llmStream.php`, `haRegistry.php` (with a built-in dev sample topology fallback), `homeSnapshot.php`, and `/llms.txt`.
+To test the **AI Authoring Assistant** in `npm run dev` without Docker, configure a provider in the in-app **Settings** tab (saved to gitignored `.llm-dev-config.json`) or export environment variables (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`) before running `npm run dev`. `devAiMiddleware.ts` emulates `llmConfig.php`, `llmStream.php`, `haRegistry.php` (with a built-in dev sample topology fallback), and `homeSnapshot.php`.
 
 ### Unity WebGL Build — Two Folders Explained
 
