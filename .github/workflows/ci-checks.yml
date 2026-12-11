@@ -143,6 +143,15 @@ jobs:
           echo "GET /lib/LlmClient.php -> HTTP ${LIB_CODE}"
           test "${LIB_CODE}" -eq 403
 
+          UNITY_HTML="$(curl -fsS http://127.0.0.1:18099/unity-visualizer/index.html)"
+          echo "${UNITY_HTML}" | grep -q 'unity-build\.loader\.js'
+          echo "GET /unity-visualizer/index.html -> OK (unity-build.loader.js present)"
+
+          WASM_HEADERS="$(curl -fsSI -H 'Accept-Encoding: br' http://127.0.0.1:18099/unity-visualizer/Build/unity-build.wasm.br)"
+          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:\s*br'
+          echo "${WASM_HEADERS}" | grep -qi '^content-type:\s*application/wasm'
+          echo "HEAD /unity-visualizer/Build/unity-build.wasm.br -> OK (Content-Encoding: br, application/wasm)"
+
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
