@@ -8,6 +8,9 @@
         <strong>Home Assistant &rarr; Add-ons &rarr; SweetHome3D &rarr; Configuration</strong>.
       </div>
 
+      <!-- AI Authoring Assistant -->
+      <AiSettingsSection />
+
       <!-- Visualization -->
       <section class="settings-section">
         <h3 class="section-title">Visualization</h3>
@@ -88,6 +91,7 @@
 <script setup lang="ts">
 import { ref, reactive, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settingsStore'
+import AiSettingsSection from '@/components/ai/AiSettingsSection.vue'
 
 const store = useSettingsStore()
 const saved = ref(false)

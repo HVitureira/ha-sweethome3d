@@ -30,12 +30,13 @@ if bashio::config.has_value 'php_post_max_size'; then
     sed -i "s/php_admin_value\[post_max_size\] = .*/php_admin_value[post_max_size] = ${PHP_POST_MAX_SIZE}/" /etc/php82/php-fpm.conf
 fi
 
-# Ensure persistent home storage exists with correct permissions
+# Ensure persistent home storage, snapshot storage, and isolated LLM secret store exist
 chown -R nginx:nginx /var/www/html
 chmod 755 /var/www/html
-mkdir -p /data/homes
-chown nginx:nginx /data/homes
-chmod 755 /data/homes
+mkdir -p /data/homes /data/homes/.snapshots /data/llm
+chown nginx:nginx /data/homes /data/homes/.snapshots /data/llm
+chmod 755 /data/homes /data/homes/.snapshots
+chmod 700 /data/llm
 
 # Create log directories
 mkdir -p /var/log/nginx

@@ -62,6 +62,8 @@ tts/
 test-config
 test-config.local
 test-data/
+.llm-dev-config.json
+www-vue/.llm-dev-config.json
 
 # Environment variables
 .env

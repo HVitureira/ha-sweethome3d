@@ -1,8 +1,11 @@
 name: HASweetHome3D
-version: "1.1.4"
+version: "1.2.0"
 slug: hasweethome3d
-description: HA-integrated SweetHome3D fork — floor plan editor with smart-home IoT devices and Unity 3D digital-twin export.
+description: HA-integrated SweetHome3D fork — floor plan editor with smart-home IoT devices, AI authoring assistant, and Unity 3D digital-twin export.
 url: https://github.com/HVitureira/ha-sweethome3d
+# Uncomment after the first v1.2.0 release.yml run publishes public GHCR images
+# (maintains the Home Assistant Add-on Store repository install option while pulling pre-built multi-arch images):
+# image: "ghcr.io/hvitureira/{arch}-addon-hasweethome3d"
 arch:
   - armhf
   - armv7
@@ -20,6 +23,10 @@ options:
   homeassistant_address: ""
   homeassistant_token: ""
   use_ssl: true
+  llm_provider: "none"
+  llm_api_key: ""
+  llm_model: ""
+  llm_base_url: ""
 schema:
   php_max_execution_time: int(30,3600)?
   php_memory_limit: str?
@@ -28,6 +35,10 @@ schema:
   homeassistant_address: str?
   homeassistant_token: password?
   use_ssl: bool?
+  llm_provider: list(none|home_assistant|openrouter|openai|anthropic|gemini|opencode|opencode_go|ollama|openai_compatible)?
+  llm_api_key: password?
+  llm_model: str?
+  llm_base_url: str?
 panel_icon: hasweethome3d:logo
 panel_title: HASweetHome3D
 panel_admin: false

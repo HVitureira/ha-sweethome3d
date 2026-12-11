@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Lightweight LLM Authoring Assistant** inside the existing Alpine 3.20 + Nginx + PHP 8.2-FPM + Vue 3.5 stack (strict Ingress-only port `8099`):
+  - **4-Step AI Onboarding Wizard** (`AiOnboardingWizard.vue`) with HA Registry checklist, text/voice input, 2-stage multimodal floor-plan/sketch/room-photo import (`multimodal.ts` with client-side `≤1536 px` JPEG downscaling), zero-API-key **Quick Auto-Layout from HA Areas**, 2D SVG blueprint preview (`BlueprintPreview.vue`), searchable real-HA `EntitySelector` bindings, and shared **"Save & Preview in 3D Visualizer"** CTA (`useUnityExport.ts`).
+  - **AI Co-Editing Drawer** (`AiCoEditorDrawer.vue`) with structured selection context, IndexedDB conversation history & follow-up turn memory, granular `HomePatch` diff chips (`+`/`~`/`-`), atomic single-batch `CompoundEdit` `Ctrl+Z` undo, rolling pre-apply `.sh3x` safety snapshots (`homeSnapshot.php`), and 1-click Zero-LLM **"Auto-Link My HA Devices"**.
+  - **Dual-Source Configuration & Automatic-by-Default Model UX**: Configure providers via HA Add-on Configuration (`llm_provider`, `llm_api_key`, `llm_model`, `llm_base_url`) or encrypted AES-256-GCM in-app Settings (`LlmConfigStore.php`, `AiSettingsSection.vue`) with active-source badge, 1-click *"Revert to Add-on Config"*, noise-filtered searchable model combobox, *"Test Connection"* probe, and optional label anonymization before cloud calls.
+  - **Multi-Provider PHP Proxy (`LlmClient.php`, `llmStream.php`, `llmConfig.php`)**: Supports Home Assistant native `ai_task.generate_data` (zero API key), OpenRouter, OpenAI, Anthropic (Claude), Google Gemini, OpenCode Zen, OpenCode Go, local Ollama, and custom OpenAI-compatible servers, with SSE keepalives, `AbortController` upstream cancellation, Tier 1→2→3 structured-output auto-downgrade, and BM25 server-side tool grounding (`ToolSearch.php`) for large homes (>250 entities).
+  - **Complete Loading, Progress & Error Recovery UX** (`AiProgressStepper.vue`, `AiErrorBanner.vue`): Real-time staged progress with elapsed timer, slow-model patience cues, prompt/image preservation on failure/cancel, rate-limit countdowns, and typed actionable error recovery (zero native `alert`/`confirm`/`prompt`).
+  - **Deterministic 4-Layer `HomeSpec`/`HomePatch` Engine** (`src/ai/`): Canonical meter-based coordinate model locked to SweetHome3D (`+x` East, `+y` South, clockwise `angleDeg`), calibrated 113-item `catalogIndex` (`getId() || getProperty('catalogId')`), device-grouped `haMatcher` with Shelly motion+illuminance sibling grouping, 4-layer `validator` with 15 cm wall snapping, ceiling-headroom elevation clamping (`elevation + height <= wallHeight`), inward wall-normal orientation rules, & hallucination stripping, 2-retry silent `repairLoop`, and live `sh3dCompiler` with deterministic `atan2` door/window wall cutouts.
+  - **Vite Dev Middleware Parity** (`www-vue/devAiMiddleware.ts`) mirroring all new PHP endpoints locally without Docker.
+
+### Fixed
+- Lowered default elevations for `#107 ha_light_bulb` (`250 cm` → `225 cm`) and `#112 ha_light_ceiling` (`250 cm` → `240 cm`) in `DefaultFurnitureCatalog.json` and enforced strict bottom-origin ceiling headroom clamping (`elevation + height <= wallHeight`) across `haMatcher.ts` and `validator.ts` so smart lights never spawn above the ceiling plane in SweetHome3D 3D or Unity WebGL.
+
+### Security & Hardening
+- Shared `lib/PathGuard.php` applied to `readData.php`, `writeData.php`, `deleteHome.php`, and `homeSnapshot.php` — blocks path traversal, symlinks escaping `$dataDir`, and dot-prefixed hidden segments (e.g., `.snapshots/`) on public endpoints.
+- Blocked direct web execution of `/lib/*.php` (`403`) on Ingress port `8099`; preserved strict zero-exposed-host-port Ingress posture (evaluated external MCP Streamable HTTP server and excluded it from production to avoid dual-compiler drift and preserve the browser-backed Unity export loop).
+- Added SSRF guard in `LlmClient.php` blocking `supervisor`, `172.30.32.0/23`, `169.254.0.0/16`, non-`http(s)` schemes, and DNS-resolved blocked IPs; never copies `llm_api_key` into `ha-config.json`.
+- Fixed 32-bit ARM (`armhf`/`armv7`/`i386`) crash in `LovelaceWs.php` on >65 KB WebSocket frames by replacing `pack('J')`/`unpack('J')` with 32-bit-safe `N2` packing, adding a 16 MB frame cap, partial-write loop, `tls://` fallback, and `try/finally` socket cleanup.
+- Switched PHP-FPM to `pm = ondemand` (`max_children = 10`, `process_idle_timeout = 30s`) while preserving `clear_env = no`.
+
 ## [1.1.4] - 2026-11-29
 
 ### Fixed

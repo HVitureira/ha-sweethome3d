@@ -19,32 +19,42 @@ HOTSPOTS = [
     (
         r"^www-vue/src/(App\.vue|router/.*|stores/.*|composables/useFurnitureDialog\.ts|components/dialogs/FurnitureDialogEnhancer\.vue|views/UnityView\.vue)$",
         "Non-Invasive Vue 3 Authoring Overlay",
-        "Chapters/3. Development.tex, Chapters/6. Discussion.tex, Paper-1-Authoring/Paper-1-Authoring.tex",
+        "Chapters/5.1.3 Authoring Tool.tex, Chapters/6. Discussion.tex, Paper-1-Authoring/Paper-1-Authoring.tex",
+    ),
+    (
+        r"^www-vue/src/(ai/.*|components/ai/.*)$",
+        "AI-Assisted Smart Home Authoring Engine & UI",
+        "Chapters/5.1.3 Authoring Tool.tex, Chapters/6. Discussion.tex, Chapters/7. Conclusion.tex",
+    ),
+    (
+        r"^sweethome3d/www/(lib/(LlmClient|LlmConfigStore|ToolSearch|PathGuard)\.php|(llmConfig|llmStream|haRegistry|homeSnapshot)\.php)$",
+        "Ingress-Native PHP AI Proxy, Snapshots & Security Hardening",
+        "Chapters/5.1 Technical Investigation.tex, Chapters/5.1.2 Deployment.tex, Chapters/5.1.3 Authoring Tool.tex",
     ),
     (
         r"^sweethome3d/www/lib/(objExporter|unity-export-utils|obj-exporter-integration)\.js$",
         "SweetHome3D -> Unity Export Pipeline",
-        "Chapters/3. Development.tex, Listings/lst-export-js.tex, Listings/lst-device-json.tex, Figures/diagrams/authoring-export-flow.puml",
+        "Chapters/5.1.3 Authoring Tool.tex, Listings/lst-export-js.tex, Listings/lst-device-json.tex, Figures/diagrams/authoring-export-flow.puml",
     ),
     (
         r"^sweethome3d/www/(lib/LovelaceWs\.php|lib/registerIcon\.php|addDashboardCard\.php|listDashboards\.php|haApiProxy\.php)$",
         "Home Assistant Supervisor & Lovelace Integration",
-        "Chapters/3. Development.tex, Chapters/6. Discussion.tex, Figures/diagrams/dashboard-integration-flow.puml",
+        "Chapters/5.1.2 Deployment.tex, Chapters/5.1.3 Authoring Tool.tex, Chapters/6. Discussion.tex, Figures/diagrams/dashboard-integration-flow.puml",
     ),
     (
         r"^sweethome3d/(Dockerfile|config\.yaml|build\.yaml|rootfs/etc/(nginx|php82|cont-init\.d)/.*)$",
         "HA Add-on Packaging & Runtime Infrastructure",
-        "Chapters/3. Development.tex, Figures/diagrams/addon-initialization.puml",
+        "Chapters/5.1.2 Deployment.tex, Figures/diagrams/addon-initialization.puml",
     ),
     (
         r"^sweethome3d/www/lib/resources/DefaultFurnitureCatalog\.json$",
         "Smart IoT Furniture Catalog",
-        "Chapters/3. Development.tex",
+        "Chapters/5.1.3 Authoring Tool.tex",
     ),
     (
         r"^www-vue/(package\.json|vite\.config\.ts)$",
         "Frontend Toolchain & Dev Architecture",
-        "Chapters/3. Development.tex, Paper-1-Authoring/Paper-1-Authoring.tex",
+        "Chapters/5.1.3 Authoring Tool.tex, Paper-1-Authoring/Paper-1-Authoring.tex",
     ),
 ]
 
@@ -95,7 +105,7 @@ def detect_hits(changes: list[tuple[str, str]]) -> tuple[bool, list[tuple[str, s
                 path,
                 status,
                 "Added/Removed PHP Endpoint or Vue View/Store",
-                "Chapters/3. Development.tex, Chapters/6. Discussion.tex",
+                "Chapters/5.1.2 Deployment.tex, Chapters/5.1.3 Authoring Tool.tex, Chapters/6. Discussion.tex",
             ))
     return log_updated, hits
 

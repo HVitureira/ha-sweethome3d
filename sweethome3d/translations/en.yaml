@@ -20,3 +20,15 @@ configuration:
   use_ssl:
     name: "Use SSL connection"
     description: "Enable this when Home Assistant is served via HTTPS with valid SSL certificates. Uses wss:// for WebSockets when enabled and ws:// when disabled."
+  llm_provider:
+    name: "AI provider"
+    description: "Choose an AI provider for the in-app authoring assistant (Home Assistant AI Task, OpenRouter, OpenAI, Anthropic, Google Gemini, OpenCode Zen, OpenCode Go, local Ollama, or any OpenAI-compatible server). Can also be configured or overridden inside the app's Settings tab."
+  llm_api_key:
+    name: "AI provider API key"
+    description: "API key for your chosen cloud AI provider. Not required for Home Assistant AI or local Ollama. Stored securely in add-on options and never exposed to the browser."
+  llm_model:
+    name: "AI model (optional)"
+    description: "Leave empty for Automatic (recommended) so the provider's smart default or first installed model is used. Or enter a specific model ID."
+  llm_base_url:
+    name: "Custom AI endpoint URL (optional)"
+    description: "Base URL for local Ollama (for example: http://192.168.1.50:11434), OpenCode Zen/Go overrides, or a custom OpenAI-compatible server. Leave empty for standard cloud defaults."

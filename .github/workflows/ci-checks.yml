@@ -1,4 +1,4 @@
-name: CI Checks (Vue, Contract Tests, PHP Lint, AI Audit)
+name: CI Checks (Vue, JS, PHP, Container & AI Audit)
 
 on:
   push:
@@ -6,12 +6,16 @@ on:
   pull_request:
     branches: [master, main]
 
+concurrency:
+  group: ci-addon-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  checks:
-    name: Type-check, Contract Tests, PHP Syntax & AI Audit
+  vue-and-js-ci:
+    name: Vue TypeScript, Vitest, Vite Build & Custom JS
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,26 +24,149 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: actions/setup-python@v5
+      - name: Cache npm packages
+        uses: actions/cache@v4
         with:
-          python-version: "3.12"
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('www-vue/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
       - name: Install Vue dependencies (Linux optional deps safe across Win/macOS lockfiles)
         working-directory: www-vue
-        run: rm -f package-lock.json && npm install --no-audit --no-fund
+        run: rm -f package-lock.json && npm install --no-audit --no-fund --prefer-offline
 
       - name: Vue TypeScript type-check
         working-directory: www-vue
         run: npm run type-check
 
-      - name: Run Vitest contract unit tests
+      - name: Run Vitest unit & architectural contract tests
         working-directory: www-vue
         run: npm test
 
-      - name: PHP syntax lint (php -l)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq php-cli
-          find sweethome3d/www -name "*.php" -print0 | xargs -0 -n1 php -l
+      - name: Verify Vite production bundle compiles cleanly
+        working-directory: www-vue
+        run: npx vite build --outDir /tmp/vue-dist-check --emptyOutDir
 
-      - name: Audit AI setup, Progressive Disclosure budgets & LF endings
-        run: python3 scripts/check-ai-setup.py
+      - name: Syntax-check custom SweetHome3D JS export & icon scripts
+        run: |
+          for f in \
+            sweethome3d/www/lib/objExporter.js \
+            sweethome3d/www/lib/objDefaults.js \
+            sweethome3d/www/lib/obj-exporter-integration.js \
+            sweethome3d/www/lib/unity-export-utils.js \
+            sweethome3d/www/ha-sweethome3d-icons.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+  php-ci:
+    name: PHP 8.2 Syntax Lint & Runtime Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: curl, mbstring, openssl, zip
+          tools: none
+
+      - name: PHP syntax lint (php -l)
+        run: find sweethome3d/www tests/php -name "*.php" -print0 | xargs -0 -n1 php -l
+
+      - name: Run PHP 8.2 runtime security & unit tests
+        run: php tests/php/run.php
+
+  addon-container-ci:
+    name: Add-on Structure, ShellCheck, Docker Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run add-on structure, LF & AI setup verification
+        run: ./scripts/verify.sh
+
+      - name: ShellCheck container & helper scripts
+        run: |
+          shellcheck -S warning scripts/verify.sh
+          shellcheck -S error -s sh sweethome3d/start.sh sweethome3d/rootfs/etc/services.d/*/finish
+          shellcheck -S error -s bash sweethome3d/rootfs/etc/cont-init.d/* sweethome3d/rootfs/etc/services.d/*/run
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build amd64 add-on Docker image (cached test build)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sweethome3d
+          file: ./sweethome3d/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: hasweethome3d:ci-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Validate Nginx, PHP-FPM config & live HTTP ingress/security endpoints
+        run: |
+          docker run --rm --entrypoint "" hasweethome3d:ci-test nginx -t
+          docker run --rm --entrypoint "" hasweethome3d:ci-test php-fpm82 -t
+          docker run --rm --entrypoint "" hasweethome3d:ci-test grep -qE '^clear_env\s*=\s*no' /etc/php82/php-fpm.conf
+
+          TMP_DATA="$(mktemp -d)"
+          echo '{"php_max_execution_time":300,"php_memory_limit":"256M","php_upload_max_filesize":"200M","php_post_max_size":"200M"}' > "${TMP_DATA}/options.json"
+          docker run -d --name hasweethome3d-smoke -p 18099:8099 -v "${TMP_DATA}:/data" hasweethome3d:ci-test
+          trap 'rc=$?; if [ $rc -ne 0 ]; then docker logs hasweethome3d-smoke || true; fi; docker rm -f hasweethome3d-smoke >/dev/null 2>&1 || true; rm -rf "${TMP_DATA}"' EXIT
+
+          for i in $(seq 1 25); do
+            if curl -fsS http://127.0.0.1:18099/index.html >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          INDEX_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/index.html)"
+          echo "GET /index.html -> HTTP ${INDEX_CODE}"
+          test "${INDEX_CODE}" -eq 200
+
+          CFG_BODY="$(curl -fsS http://127.0.0.1:18099/llmConfig.php)"
+          echo "GET /llmConfig.php -> ${CFG_BODY}"
+          echo "${CFG_BODY}" | python3 -c "import sys, json; d = json.load(sys.stdin); assert 'provider' in d and 'apiKey' not in d"
+
+          LIB_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/lib/LlmClient.php)"
+          echo "GET /lib/LlmClient.php -> HTTP ${LIB_CODE}"
+          test "${LIB_CODE}" -eq 403
+
+          UNITY_HTML="$(curl -fsS http://127.0.0.1:18099/unity-visualizer/index.html)"
+          echo "${UNITY_HTML}" | grep -q 'unity-build\.loader\.js'
+          echo "GET /unity-visualizer/index.html -> OK (unity-build.loader.js present)"
+
+          WASM_HEADERS="$(curl -fsSI -H 'Accept-Encoding: br' http://127.0.0.1:18099/unity-visualizer/Build/unity-build.wasm.br)"
+          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:\s*br'
+          echo "${WASM_HEADERS}" | grep -qi '^content-type:\s*application/wasm'
+          echo "HEAD /unity-visualizer/Build/unity-build.wasm.br -> OK (Content-Encoding: br, application/wasm)"
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [vue-and-js-ci, php-ci, addon-container-ci]
+    steps:
+      - name: Enforce all layer checks passed
+        run: |
+          echo "vue-and-js-ci:      ${{ needs.vue-and-js-ci.result }}"
+          echo "php-ci:             ${{ needs.php-ci.result }}"
+          echo "addon-container-ci: ${{ needs.addon-container-ci.result }}"
+          if [[ "${{ needs.vue-and-js-ci.result }}" != "success" ]] || \
+             [[ "${{ needs.php-ci.result }}" != "success" ]] || \
+             [[ "${{ needs.addon-container-ci.result }}" != "success" ]]; then
+            echo "CI Gate FAILED: one or more required layer checks did not succeed."
+            exit 1
+          fi
+          echo "CI Gate PASSED."

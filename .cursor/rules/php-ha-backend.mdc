@@ -9,6 +9,8 @@ alwaysApply: false
 # PHP & Home Assistant Add-on Container Guardrails
 
 - All Lovelace operations (`lovelace/*`) are WebSocket-only via `sweethome3d/www/lib/LovelaceWs.php` (`ws://supervisor/core/websocket`). Never add REST calls to `supervisor/core/api/lovelace/*` or shell out to Python.
+- Keep strict Ingress-only port `8099` (never add host `ports:` in `config.yaml` or extra Nginx server blocks); block direct web execution of `/lib/*.php` (`return 403`) and disable FastCGI buffering on `/llmStream.php`.
+- Route every home/snapshot file path through `sweethome3d/www/lib/PathGuard.php` and preserve the SSRF guard in `LlmClient.php` (blocking `supervisor`, `172.30.32.0/23`, `169.254.0.0/16`, non-`http(s)` schemes).
 - Keep `clear_env = no` in `rootfs/etc/php82/php-fpm.conf` so `SUPERVISOR_TOKEN` stays visible to PHP-FPM workers.
 - Preserve Nginx Brotli headers (`Content-Encoding: br`, `gzip off`) for `/unity-visualizer/*.br` assets and `X-Frame-Options: SAMEORIGIN`.
 - Keep LF (`\n`) line endings on all shell/s6 scripts under `rootfs/etc/cont-init.d/` and `rootfs/etc/services.d/`.
