@@ -97,6 +97,15 @@ const NOISE_MODEL_PATTERNS = [
   'image-generation',
   'robotics',
   'computer-use',
+  'lyria',
+  'nano-banana',
+  '-live',
+  '-image',
+  'native-audio',
+  'genie-',
+  'antigravity-',
+  'deep-research-',
+  'decision-',
 ]
 
 export function normalizeModelId(rawId: string): string {
@@ -131,7 +140,7 @@ const PROVIDER_AUTO_DEFAULTS: Record<string, string> = {
   openrouter: 'openrouter/auto',
   openai: 'gpt-4.1-mini',
   anthropic: 'claude-sonnet-4-5',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-flash-latest',
 }
 
 /**

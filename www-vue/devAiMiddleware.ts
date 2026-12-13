@@ -35,7 +35,7 @@ const PRESETS = [
   { id: 'openrouter', label: 'OpenRouter', adapter: 'openai_compat', defaultBaseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openrouter/auto', autoModelLabel: 'Automatic (openrouter/auto)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'openai', label: 'OpenAI', adapter: 'openai_compat', defaultBaseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4.1-mini', autoModelLabel: 'Automatic (gpt-4.1-mini)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', defaultBaseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-5', autoModelLabel: 'Automatic (claude-sonnet-4-5)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
-  { id: 'gemini', label: 'Google Gemini', adapter: 'openai_compat', defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash', autoModelLabel: 'Automatic (gemini-2.5-flash)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
+  { id: 'gemini', label: 'Google Gemini', adapter: 'openai_compat', defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-flash-latest', autoModelLabel: 'Automatic (gemini-flash-latest)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'opencode', label: 'OpenCode Zen', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
   { id: 'opencode_go', label: 'OpenCode Go (Subscription)', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/go/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
   { id: 'ollama', label: 'Ollama (Local / LAN)', adapter: 'openai_compat', defaultBaseUrl: 'http://localhost:11434/v1', defaultModel: '', autoModelLabel: 'Automatic (first installed model)', requiresKey: false, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
@@ -64,6 +64,15 @@ const NOISE_PATTERNS = [
   'image-generation',
   'robotics',
   'computer-use',
+  'lyria',
+  'nano-banana',
+  '-live',
+  '-image',
+  'native-audio',
+  'genie-',
+  'antigravity-',
+  'deep-research-',
+  'decision-',
 ]
 
 const VALID_PROVIDER_IDS = new Set(['none', ...PRESETS.map((p) => p.id)])

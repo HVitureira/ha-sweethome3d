@@ -79,6 +79,15 @@ class LlmClient
         'image-generation',
         'robotics',
         'computer-use',
+        'lyria',
+        'nano-banana',
+        '-live',
+        '-image',
+        'native-audio',
+        'genie-',
+        'antigravity-',
+        'deep-research-',
+        'decision-',
     ];
 
     public static function normalizeModelId(string $id): string
