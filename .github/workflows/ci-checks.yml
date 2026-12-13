@@ -128,7 +128,7 @@ jobs:
           chmod 755 "${TMP_DATA}"
           echo '{"php_max_execution_time":300,"php_memory_limit":"256M","php_upload_max_filesize":"200M","php_post_max_size":"200M"}' > "${TMP_DATA}/options.json"
           docker run -d --name hasweethome3d-smoke -p 18099:8099 -v "${TMP_DATA}:/data" hasweethome3d:ci-test
-          trap 'rc=$?; if [ $rc -ne 0 ]; then docker logs hasweethome3d-smoke || true; fi; docker rm -f hasweethome3d-smoke >/dev/null 2>&1 || true; rm -rf "${TMP_DATA}"' EXIT
+          trap 'rc=$?; if [ $rc -ne 0 ]; then docker logs hasweethome3d-smoke || true; fi; docker rm -f hasweethome3d-smoke >/dev/null 2>&1 || true; sudo rm -rf "${TMP_DATA}" /tmp/unity.html 2>/dev/null || rm -rf "${TMP_DATA}" /tmp/unity.html 2>/dev/null || true; exit $rc' EXIT
 
           for i in $(seq 1 25); do
             if curl -fsS http://127.0.0.1:18099/index.html >/dev/null 2>&1; then
