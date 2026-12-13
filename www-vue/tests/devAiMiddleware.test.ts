@@ -8,7 +8,12 @@ import {
   classifyUpstreamHttpError,
   buildUpstreamHeaders,
   HASWEETHOME3D_USER_AGENT,
+  normalizeModelId,
+  schemaHasUnconstrainedObject,
+  normalizeSchemaForAnthropic,
+  normalizeAnthropicMessages,
 } from '../devAiMiddleware'
+import { HOME_PATCH_JSON_SCHEMA, HOME_SPEC_JSON_SCHEMA } from '../src/ai/homeSpec'
 
 function startTestServer(middleware: ReturnType<typeof createDevAiMiddleware>): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve) => {
@@ -30,8 +35,25 @@ describe('devAiMiddleware live HTTP parity tests', () => {
   let dataDir: string
   let server: http.Server
   let baseUrl: string
+  const ENV_KEYS = [
+    'LLM_PROVIDER',
+    'LLM_API_KEY',
+    'LLM_MODEL',
+    'LLM_BASE_URL',
+    'OPENROUTER_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'OPENAI_API_KEY',
+  ] as const
+  let savedEnv: Record<string, string | undefined> = {}
 
   beforeEach(async () => {
+    savedEnv = {}
+    for (const k of ENV_KEYS) {
+      savedEnv[k] = process.env[k]
+      delete process.env[k]
+    }
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sh3d-dev-mw-'))
     dataDir = path.join(tmpRoot, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
@@ -44,6 +66,10 @@ describe('devAiMiddleware live HTTP parity tests', () => {
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     fs.rmSync(tmpRoot, { recursive: true, force: true })
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k]
+      else process.env[k] = savedEnv[k]
+    }
   })
 
   it('serves dev sample /haRegistry.php cleanly', async () => {
@@ -484,6 +510,339 @@ describe('devAiMiddleware live HTTP parity tests', () => {
       const randomB = buildUpstreamHeaders('opencode_go', 'openai_compat', 'oc-key')
       expect(randomA['x-opencode-session']).toBeTruthy()
       expect(randomA['x-opencode-session']).not.toBe(randomB['x-opencode-session'])
+    } finally {
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
+    }
+  })
+
+  it('stores simultaneous OpenRouter, Gemini & Anthropic keys in vault with savedKeys, providerModels memory, scoped DELETE & env fallbacks', async () => {
+    // Save OpenRouter key + model
+    await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        provider: 'openrouter',
+        apiKey: 'sk-or-v1-openrouter-secret-1111',
+        model: 'anthropic/claude-sonnet-4',
+        editorModel: 'google/gemini-2.5-flash',
+      }),
+    })
+    // Save Gemini key + model
+    await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        provider: 'gemini',
+        apiKey: 'AIzaSy-gemini-secret-2222',
+        model: 'gemini-2.5-pro',
+      }),
+    })
+    // Save Anthropic key + model
+    const anthRes = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        provider: 'anthropic',
+        apiKey: 'sk-ant-api03-claude-secret-3333',
+        model: 'claude-sonnet-4-5',
+      }),
+    })
+    const anthData = await anthRes.json()
+    const rawJson = JSON.stringify(anthData)
+    expect(rawJson).not.toContain('openrouter-secret-1111')
+    expect(rawJson).not.toContain('gemini-secret-2222')
+    expect(rawJson).not.toContain('claude-secret-3333')
+    expect(anthData.config.savedKeys.openrouter).toMatchObject({ hasApiKey: true, maskedApiKey: 'sk-o…1111', apiKeySource: 'in-app' })
+    expect(anthData.config.savedKeys.gemini).toMatchObject({ hasApiKey: true, maskedApiKey: 'AIza…2222', apiKeySource: 'in-app' })
+    expect(anthData.config.savedKeys.anthropic).toMatchObject({ hasApiKey: true, maskedApiKey: 'sk-a…3333', apiKeySource: 'in-app' })
+    expect(anthData.config.savedKeys.openai.hasApiKey).toBe(false)
+
+    // Switch back to openrouter omitting model -> remembers openrouter's model & editorModel
+    const backOr = await fetch(`${baseUrl}/llmConfig.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', provider: 'openrouter' }),
+    })
+    const backOrCfg = (await backOr.json()).config
+    expect(backOrCfg.model).toBe('anthropic/claude-sonnet-4')
+    expect(backOrCfg.editorModel).toBe('google/gemini-2.5-flash')
+
+    // Scoped DELETE ?provider=gemini removes ONLY gemini key; openrouter & anthropic remain intact
+    const delGem = await fetch(`${baseUrl}/llmConfig.php?provider=gemini`, { method: 'DELETE' })
+    const delGemCfg = (await delGem.json()).config
+    expect(delGemCfg.savedKeys.gemini.hasApiKey).toBe(false)
+    expect(delGemCfg.savedKeys.openrouter.hasApiKey).toBe(true)
+    expect(delGemCfg.savedKeys.anthropic.hasApiKey).toBe(true)
+
+    // Env var fallbacks for OPENROUTER_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY
+    process.env.GEMINI_API_KEY = 'AIzaSy-env-gemini-4444'
+    const envGet = await (await fetch(`${baseUrl}/llmConfig.php`)).json()
+    expect(envGet.config.savedKeys.gemini).toMatchObject({
+      hasApiKey: true,
+      maskedApiKey: 'AIza…4444',
+      apiKeySource: 'addon-options',
+    })
+  })
+
+  it('hardens OpenRouter, Gemini & Anthropic protocol adapters (schema normalization, tier downgrade, prefix stripping & error mapping)', async () => {
+    // 1. Schema & message helper unit checks
+    expect(normalizeModelId('models/gemini-2.5-flash')).toBe('gemini-2.5-flash')
+    expect(schemaHasUnconstrainedObject(HOME_SPEC_JSON_SCHEMA)).toBe(false)
+    expect(schemaHasUnconstrainedObject(HOME_PATCH_JSON_SCHEMA)).toBe(true)
+
+    const normSpec = normalizeSchemaForAnthropic(HOME_SPEC_JSON_SCHEMA)
+    expect(normSpec).not.toBeNull()
+    expect(normSpec?.additionalProperties).toBe(false)
+    const roomPointsItems = (((normSpec?.properties as any)?.rooms?.items?.properties as any)?.points?.items) as Record<string, unknown>
+    expect(roomPointsItems.maxItems).toBeUndefined()
+    expect(roomPointsItems.minItems).toBeUndefined()
+    expect(normalizeSchemaForAnthropic(HOME_PATCH_JSON_SCHEMA)).toBeNull()
+
+    const normMsgs = normalizeAnthropicMessages([
+      { role: 'system', content: 'Sys 1' },
+      { role: 'assistant', content: 'Leading assistant' },
+      { role: 'user', content: 'First' },
+      { role: 'user', content: 'Second' },
+      { role: 'assistant', content: '   ' },
+      { role: 'user', content: 'Third' },
+    ])
+    expect(normMsgs.system).toBe('Sys 1')
+    expect(normMsgs.messages[0].role).toBe('user')
+    // Leading synthetic user -> assistant -> coalesced user (First + Second + Third because empty assistant was stripped)
+    expect(normMsgs.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(normMsgs.messages[2].content.length).toBe(3)
+
+    // 2. Gemini array-wrapped 400 API_KEY_INVALID & Anthropic 529 overloaded_error classification
+    const gemErr = classifyUpstreamHttpError(
+      400,
+      JSON.stringify([
+        {
+          error: {
+            code: 400,
+            message: 'API key not valid. Please pass a valid API key.',
+            status: 'INVALID_ARGUMENT',
+            details: [{ reason: 'API_KEY_INVALID' }],
+          },
+        },
+      ]),
+    )
+    expect(gemErr.code).toBe('AUTH_INVALID')
+    expect(gemErr.detail).toContain('API key not valid')
+
+    const anth529 = classifyUpstreamHttpError(
+      529,
+      JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+    )
+    expect(anth529.code).toBe('RATE_LIMITED')
+
+    // 3. Live mock upstream tests for OpenRouter / Gemini / Anthropic flows via devAiMiddleware
+    const seenRequests: Array<{ url: string; body: Record<string, any> }> = []
+    let openAiCompatRejectTier1 = false
+    let anthropic404Models = false
+
+    const mockUpstream = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf-8')
+        const parsed = raw ? (JSON.parse(raw) as Record<string, any>) : {}
+        seenRequests.push({ url: req.url || '', body: parsed })
+        res.setHeader('Content-Type', 'application/json')
+
+        if (req.url === '/v1/models') {
+          if (anthropic404Models) {
+            res.statusCode = 404
+            res.end(JSON.stringify({ error: { message: 'Not found' } }))
+            return
+          }
+          res.end(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'models/gemini-2.5-flash',
+                  name: 'Gemini 2.5 Flash',
+                  architecture: { modality: 'text+image->text', input_modalities: ['text', 'image'] },
+                  pricing: { prompt: '0', completion: '0' },
+                },
+                { id: 'models/imagen-3.0-generate-002', name: 'Imagen 3' },
+                { id: 'models/aqa', name: 'AQA' },
+                { id: 'models/veo-2.0-generate-001', name: 'Veo' },
+                { id: 'models/gemini-2.0-flash-exp-image-generation', name: 'Image Gen' },
+                { id: 'deepseek/deepseek-chat', name: 'DeepSeek', architecture: { modality: 'text->text' }, pricing: { prompt: '0.001', completion: '0.002' } },
+              ],
+            }),
+          )
+          return
+        }
+
+        if (req.url === '/v1/chat/completions') {
+          if (openAiCompatRejectTier1 && parsed.response_format?.type === 'json_schema') {
+            res.statusCode = 400
+            res.end(JSON.stringify({ error: { message: 'response_format json_schema is not supported by this model' } }))
+            return
+          }
+          res.end(
+            JSON.stringify({
+              choices: [{ message: { content: '{"summary":"ok","ops":[]}' } }],
+              usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+            }),
+          )
+          return
+        }
+
+        if (req.url === '/v1/messages') {
+          if (parsed.tool_choice?.name === 'emit_home_authoring') {
+            res.end(
+              JSON.stringify({
+                content: [{ type: 'tool_use', name: 'emit_home_authoring', input: { summary: 'patched', ops: [] } }],
+                usage: { input_tokens: 20, output_tokens: 10 },
+              }),
+            )
+            return
+          }
+          res.end(
+            JSON.stringify({
+              content: [{ type: 'text', text: '{"name":"Studio","rooms":[],"walls":[],"openings":[],"items":[]}' }],
+              usage: { input_tokens: 30, output_tokens: 15 },
+            }),
+          )
+          return
+        }
+
+        res.statusCode = 404
+        res.end()
+      })
+    })
+
+    await new Promise<void>((resolve) => mockUpstream.listen(0, '127.0.0.1', () => resolve()))
+    const upstreamBase = `http://127.0.0.1:${(mockUpstream.address() as { port: number }).port}/v1`
+
+    try {
+      // OpenRouter / Gemini model listing: strips models/ prefix, filters noise, parses vision + free pricing
+      const modelsRes = await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'models',
+          draft: { provider: 'openai_compatible', baseUrl: upstreamBase, apiKey: 'test-key' },
+        }),
+      })
+      const modelsJson = await modelsRes.json()
+      expect(modelsJson.models).toEqual([
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', vision: true, free: true },
+        { id: 'deepseek/deepseek-chat', name: 'DeepSeek', vision: false, free: false },
+      ])
+
+      // OpenRouter Tier 1 -> Tier 2 auto-downgrade on 400 response_format rejection
+      openAiCompatRejectTier1 = true
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'openai_compatible',
+          baseUrl: upstreamBase,
+          apiKey: 'test-key',
+          model: 'deepseek/deepseek-chat',
+        }),
+      })
+      const downgradeStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'test' }],
+          responseSchema: HOME_SPEC_JSON_SCHEMA,
+        }),
+      })
+      const downgradeText = await downgradeStream.text()
+      expect(downgradeText).toContain('"tier":2')
+      expect(downgradeText).toContain('event: usage')
+      openAiCompatRejectTier1 = false
+
+      // Gemini bypasses Tier 1 straight to Tier 2 on HOME_PATCH_JSON_SCHEMA (no wasted 400 round-trip)
+      seenRequests.length = 0
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'gemini',
+          baseUrl: upstreamBase,
+          apiKey: 'AIza-test',
+          model: 'gemini-2.5-flash',
+        }),
+      })
+      const gemStream = await fetch(`${baseUrl}/llmStream.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'patch' }],
+          responseSchema: HOME_PATCH_JSON_SCHEMA,
+        }),
+      })
+      const gemText = await gemStream.text()
+      expect(gemText).toContain('"tier":2')
+      expect(seenRequests.filter((r) => r.url === '/v1/chat/completions')).toHaveLength(1)
+      expect(seenRequests[0].body.response_format).toEqual({ type: 'json_object' })
+
+      // Anthropic: 404 /v1/models fallback + output_config for HomeSpec + direct forced_tool for HomePatch + max_tokens 8192
+      anthropic404Models = true
+      seenRequests.length = 0
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'anthropic',
+          baseUrl: upstreamBase,
+          apiKey: 'sk-ant-test',
+          model: 'claude-sonnet-4-5',
+        }),
+      })
+      const anthModels = await (
+        await fetch(`${baseUrl}/llmConfig.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'models' }),
+        })
+      ).json()
+      expect(anthModels.models.some((m: any) => m.id === 'claude-sonnet-4-5')).toBe(true)
+
+      const anthSpecStream = await (
+        await fetch(`${baseUrl}/llmStream.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'build studio' }],
+            responseSchema: HOME_SPEC_JSON_SCHEMA,
+          }),
+        })
+      ).text()
+      expect(anthSpecStream).toContain('"mode":"output_config"')
+      expect(anthSpecStream).toContain('"total_tokens":45')
+      const specReq = seenRequests.find((r) => r.url === '/v1/messages')
+      expect(specReq?.body.max_tokens).toBe(8192)
+      expect(specReq?.body.output_config?.format?.schema?.additionalProperties).toBe(false)
+
+      seenRequests.length = 0
+      const anthPatchStream = await (
+        await fetch(`${baseUrl}/llmStream.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'patch studio' }],
+            responseSchema: HOME_PATCH_JSON_SCHEMA,
+          }),
+        })
+      ).text()
+      expect(anthPatchStream).toContain('"mode":"forced_tool"')
+      expect(anthPatchStream).toContain('"summary":"patched"')
+      const patchReqs = seenRequests.filter((r) => r.url === '/v1/messages')
+      expect(patchReqs).toHaveLength(1)
+      expect(patchReqs[0].body.tool_choice?.name).toBe('emit_home_authoring')
     } finally {
       await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
     }

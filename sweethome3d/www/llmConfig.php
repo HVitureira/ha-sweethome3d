@@ -25,7 +25,13 @@ try {
     }
 
     if ($method === 'DELETE') {
-        $pub = $store->clearInAppSecret();
+        $targetProvider = isset($_GET['provider']) && is_string($_GET['provider'])
+            ? trim($_GET['provider'])
+            : null;
+        if ($targetProvider !== null && $targetProvider !== '' && !in_array($targetProvider, LlmConfigStore::VALID_PROVIDERS, true)) {
+            throw new InvalidArgumentException("Unsupported provider: {$targetProvider}");
+        }
+        $pub = $store->clearInAppSecret($targetProvider !== '' ? $targetProvider : null);
         echo json_encode(['ok' => true, 'config' => $pub], JSON_UNESCAPED_SLASHES);
         exit;
     }
@@ -72,6 +78,8 @@ try {
             $resolvedKey = $store->resolveApiKeyForProvider($draftProvider);
             $eff['apiKey'] = $resolvedKey['apiKey'];
             $eff['apiKeySource'] = $resolvedKey['apiKeySource'];
+            $eff['model'] = '';
+            $eff['editorModel'] = '';
             $eff['baseUrl'] = '';
         }
         if (array_key_exists('model', $draft)) {

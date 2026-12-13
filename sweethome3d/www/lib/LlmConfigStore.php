@@ -389,7 +389,7 @@ class LlmConfigStore
 
             $model = array_key_exists('model', $inApp ?? [])
                 ? trim((string)($inApp['model'] ?? ''))
-                : $addonModel;
+                : ($provider === $addonProvider ? $addonModel : '');
 
             $editorModel = trim((string)($inApp['editorModel'] ?? ''));
 
@@ -454,20 +454,56 @@ class LlmConfigStore
 
         $existing = $this->readInAppConfig() ?? [];
         $sameProvider = (($existing['provider'] ?? null) === $provider);
+
+        $providerModels = [];
+        if (is_array($existing['providerModels'] ?? null)) {
+            foreach ($existing['providerModels'] as $pKey => $pVal) {
+                if (in_array((string)$pKey, self::VALID_PROVIDERS, true) && is_array($pVal)) {
+                    $providerModels[(string)$pKey] = [
+                        'model' => trim((string)($pVal['model'] ?? '')),
+                        'editorModel' => trim((string)($pVal['editorModel'] ?? '')),
+                    ];
+                }
+            }
+        }
+        $prevProvider = (string)($existing['provider'] ?? '');
+        if (
+            $prevProvider !== ''
+            && $prevProvider !== 'none'
+            && in_array($prevProvider, self::VALID_PROVIDERS, true)
+            && !isset($providerModels[$prevProvider])
+        ) {
+            $providerModels[$prevProvider] = [
+                'model' => trim((string)($existing['model'] ?? '')),
+                'editorModel' => trim((string)($existing['editorModel'] ?? '')),
+            ];
+        }
+
+        $remembered = $providerModels[$provider] ?? ['model' => '', 'editorModel' => ''];
+        $nextModel = array_key_exists('model', $input)
+            ? trim((string)($input['model'] ?? ''))
+            : ($sameProvider ? trim((string)($existing['model'] ?? '')) : $remembered['model']);
+        $nextEditorModel = array_key_exists('editorModel', $input)
+            ? trim((string)($input['editorModel'] ?? ''))
+            : ($sameProvider ? trim((string)($existing['editorModel'] ?? '')) : $remembered['editorModel']);
+        if ($provider !== 'none') {
+            $providerModels[$provider] = [
+                'model' => $nextModel,
+                'editorModel' => $nextEditorModel,
+            ];
+        }
+
         $cfg = [
             'provider' => $provider,
-            'model' => array_key_exists('model', $input)
-                ? trim((string)($input['model'] ?? ''))
-                : ($sameProvider ? trim((string)($existing['model'] ?? '')) : ''),
-            'editorModel' => array_key_exists('editorModel', $input)
-                ? trim((string)($input['editorModel'] ?? ''))
-                : ($sameProvider ? trim((string)($existing['editorModel'] ?? '')) : ''),
+            'model' => $nextModel,
+            'editorModel' => $nextEditorModel,
             'baseUrl' => array_key_exists('baseUrl', $input)
                 ? trim((string)($input['baseUrl'] ?? ''))
                 : ($sameProvider ? trim((string)($existing['baseUrl'] ?? '')) : ''),
             'anonymizeLabels' => array_key_exists('anonymizeLabels', $input)
                 ? (bool)$input['anonymizeLabels']
                 : (bool)($existing['anonymizeLabels'] ?? false),
+            'providerModels' => $providerModels,
             'updatedAt' => gmdate('c'),
         ];
 
@@ -500,14 +536,63 @@ class LlmConfigStore
     }
 
     /**
-     * Wipe only the in-app stored API key secret.
+     * Wipe an in-app stored API key secret (scoped to a single provider & its key family
+     * when specified or active, or unlinking secrets.enc once the vault is empty).
      */
-    public function clearInAppSecret(): array
+    public function clearInAppSecret(?string $provider = null): array
     {
         $secFile = $this->llmDir . DIRECTORY_SEPARATOR . 'secrets.enc';
-        if (is_file($secFile)) {
-            @unlink($secFile);
+        if (!is_file($secFile)) {
+            return $this->getPublicConfig();
         }
+
+        $inApp = $this->readInAppConfig();
+        $target = ($provider !== null && trim($provider) !== '')
+            ? trim($provider)
+            : trim((string)($inApp['provider'] ?? ''));
+
+        if ($target === '' || $target === 'all') {
+            @unlink($secFile);
+            return $this->getPublicConfig();
+        }
+
+        if (!in_array($target, self::VALID_PROVIDERS, true)) {
+            throw new InvalidArgumentException("Unsupported provider: {$target}");
+        }
+
+        $secrets = $this->readInAppSecrets();
+        $keys = is_array($secrets['keys'] ?? null) ? $secrets['keys'] : [];
+        foreach (self::getKeyLookupProviders($target) as $candidate) {
+            unset($keys[$candidate]);
+        }
+
+        $cleanKeys = [];
+        foreach ($keys as $kProv => $kVal) {
+            $trimmedVal = trim((string)$kVal);
+            if ($trimmedVal !== '') {
+                $cleanKeys[(string)$kProv] = $trimmedVal;
+            }
+        }
+        $secrets['keys'] = $cleanKeys;
+
+        if (!empty($secrets['apiKey'])) {
+            $legacyOwner = (string)($secrets['apiKeyProvider'] ?? ($inApp['provider'] ?? $target));
+            if (self::sharesApiKeyFamily($legacyOwner, $target)) {
+                unset($secrets['apiKey'], $secrets['apiKeyProvider']);
+            }
+        }
+
+        if (count($cleanKeys) === 0 && empty($secrets['apiKey'])) {
+            @unlink($secFile);
+        } else {
+            $this->ensureLlmDir();
+            $secTmp = $secFile . '.tmp.' . bin2hex(random_bytes(4));
+            file_put_contents($secTmp, $this->encryptJson($secrets));
+            @chmod($secTmp, 0600);
+            rename($secTmp, $secFile);
+            @chmod($secFile, 0600);
+        }
+
         return $this->getPublicConfig();
     }
 
@@ -533,12 +618,37 @@ class LlmConfigStore
         $eff = $this->getEffectiveConfig();
         $presets = self::getProviderPresets();
         $preset = $presets[$eff['provider']] ?? null;
+        $inApp = $this->readInAppConfig() ?? [];
+
+        $savedKeys = [];
+        foreach (array_keys($presets) as $pid) {
+            $resolved = $this->resolveApiKeyForProvider($pid);
+            $savedKeys[$pid] = [
+                'hasApiKey' => $resolved['apiKey'] !== '',
+                'maskedApiKey' => self::maskSecret($resolved['apiKey']),
+                'apiKeySource' => $resolved['apiKeySource'],
+            ];
+        }
+
+        $providerModels = [];
+        if (is_array($inApp['providerModels'] ?? null)) {
+            foreach ($inApp['providerModels'] as $pKey => $pVal) {
+                if (in_array((string)$pKey, self::VALID_PROVIDERS, true) && is_array($pVal)) {
+                    $providerModels[(string)$pKey] = [
+                        'model' => trim((string)($pVal['model'] ?? '')),
+                        'editorModel' => trim((string)($pVal['editorModel'] ?? '')),
+                    ];
+                }
+            }
+        }
 
         return [
             'provider' => $eff['provider'],
             'hasApiKey' => $eff['apiKey'] !== '',
             'maskedApiKey' => self::maskSecret($eff['apiKey']),
             'apiKeySource' => $eff['apiKeySource'],
+            'savedKeys' => $savedKeys,
+            'providerModels' => $providerModels,
             'model' => $eff['model'],
             'editorModel' => $eff['editorModel'],
             'effectiveModelLabel' => $eff['model'] !== ''

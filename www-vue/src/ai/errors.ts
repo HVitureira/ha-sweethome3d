@@ -91,7 +91,18 @@ const NOISE_MODEL_PATTERNS = [
   'imagen',
   'veo-',
   'sora',
+  'omni-moderation',
+  'aqa',
+  'learnlm',
+  'image-generation',
+  'robotics',
+  'computer-use',
 ]
+
+export function normalizeModelId(rawId: string): string {
+  const trimmed = rawId.trim()
+  return trimmed.startsWith('models/') ? trimmed.slice(7) : trimmed
+}
 
 /**
  * Strip non-chat models (whisper, tts, embedding, dall-e, moderation, realtime, etc.)
@@ -101,7 +112,7 @@ export function filterChatModels(models: ModelOption[]): ModelOption[] {
   const seen = new Set<string>()
   const out: ModelOption[] = []
   for (const m of models) {
-    const id = (m.id ?? '').trim()
+    const id = normalizeModelId(m.id ?? '')
     if (!id || seen.has(id)) continue
     const lower = id.toLowerCase()
     if (NOISE_MODEL_PATTERNS.some((p) => lower.includes(p))) continue
@@ -160,10 +171,13 @@ export function extractCleanErrorDetail(rawText?: string, maxLen = 600): { detai
   let detail = trimmed
   let errorType: string | undefined
   let errorCode: string | undefined
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>
-      const err = parsed.error
+      const rawParsed = JSON.parse(trimmed) as unknown
+      const parsed = (Array.isArray(rawParsed) && rawParsed[0] && typeof rawParsed[0] === 'object'
+        ? rawParsed[0]
+        : rawParsed) as Record<string, unknown>
+      const err = parsed?.error
       if (err && typeof err === 'object') {
         const errObj = err as Record<string, unknown>
         if (typeof errObj.message === 'string' && errObj.message.trim()) {
@@ -172,22 +186,32 @@ export function extractCleanErrorDetail(rawText?: string, maxLen = 600): { detai
         if (typeof errObj.type === 'string' && errObj.type.trim()) {
           errorType = errObj.type.trim()
         }
+        if (typeof errObj.status === 'string' && errObj.status.trim()) {
+          errorType = `${errorType ?? ''} ${errObj.status.trim()}`.trim()
+        }
         if ((typeof errObj.code === 'string' || typeof errObj.code === 'number') && String(errObj.code).trim()) {
           errorCode = String(errObj.code).trim()
+        }
+        if (Array.isArray(errObj.details)) {
+          for (const item of errObj.details) {
+            if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).reason === 'string') {
+              errorCode = `${errorCode ?? ''} ${String((item as Record<string, unknown>).reason).trim()}`.trim()
+            }
+          }
         }
       } else if (typeof err === 'string' && err.trim()) {
         detail = err.trim()
       }
-      if (detail === trimmed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      if (detail === trimmed && typeof parsed?.message === 'string' && parsed.message.trim()) {
         detail = parsed.message.trim()
       }
-      if (detail === trimmed && typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      if (detail === trimmed && typeof parsed?.detail === 'string' && parsed.detail.trim()) {
         detail = parsed.detail.trim()
       }
-      if (!errorType && typeof parsed.type === 'string' && parsed.type.trim()) {
+      if (!errorType && typeof parsed?.type === 'string' && parsed.type.trim()) {
         errorType = parsed.type.trim()
       }
-      if (!errorCode && (typeof parsed.code === 'string' || typeof parsed.code === 'number') && String(parsed.code).trim()) {
+      if (!errorCode && (typeof parsed?.code === 'string' || typeof parsed?.code === 'number') && String(parsed.code).trim()) {
         errorCode = String(parsed.code).trim()
       }
     } catch {
@@ -267,7 +291,15 @@ function resolveErrorCode(raw: RawBackendError, cleanDetail: string | undefined,
     return rawCode
   }
 
-  if (status === 401 || status === 403) return 'AUTH_INVALID'
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key')
+  ) {
+    return 'AUTH_INVALID'
+  }
   if (lower.includes('freeusagelimiterror')) return 'RATE_LIMITED'
   if (
     status === 402 ||
@@ -279,7 +311,9 @@ function resolveErrorCode(raw: RawBackendError, cleanDetail: string | undefined,
   ) {
     return 'QUOTA_EXCEEDED'
   }
-  if (status === 429) return 'RATE_LIMITED'
+  if (status === 429 || status === 529 || lower.includes('overloaded_error') || lower.includes('overloaded')) {
+    return 'RATE_LIMITED'
+  }
   if (
     status === 404 ||
     ((status === 400 || status === 404 || status === 422 || status === undefined) &&

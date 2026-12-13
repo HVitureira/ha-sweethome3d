@@ -8,12 +8,26 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 interface DevLlmStored {
   provider: string
   apiKey?: string
+  apiKeyProvider?: string
   keys?: Record<string, string>
+  providerModels?: Record<string, { model: string; editorModel: string }>
   model?: string
   editorModel?: string
   baseUrl?: string
   anonymizeLabels?: boolean
   capabilities?: Record<string, unknown>
+}
+
+export interface DevAiMiddlewareOptions {
+  env?: NodeJS.ProcessEnv
+  readLocalTestConfig?: boolean
+}
+
+const PROVIDER_ENV_KEYS: Record<string, string[]> = {
+  openrouter: ['OPENROUTER_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
 }
 
 const PRESETS = [
@@ -28,11 +42,215 @@ const PRESETS = [
   { id: 'openai_compatible', label: 'OpenAI-Compatible Server', adapter: 'openai_compat', defaultBaseUrl: '', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: false, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
 ] as const
 
-const NOISE_PATTERNS = ['whisper', 'tts', 'embedding', 'embed', 'dall-e', 'moderation', 'realtime', 'transcribe', 'speech', 'rerank']
+const NOISE_PATTERNS = [
+  'whisper',
+  'tts',
+  'embedding',
+  'embed',
+  'dall-e',
+  'moderation',
+  'realtime',
+  'transcribe',
+  'speech',
+  'rerank',
+  'bge-',
+  'audio-preview',
+  'imagen',
+  'veo-',
+  'sora',
+  'omni-moderation',
+  'aqa',
+  'learnlm',
+  'image-generation',
+  'robotics',
+  'computer-use',
+]
+
+const VALID_PROVIDER_IDS = new Set(['none', ...PRESETS.map((p) => p.id)])
 
 const OPENCODE_FAMILY = new Set(['opencode', 'opencode_go'])
 
 export const HASWEETHOME3D_USER_AGENT = 'HASweetHome3D/1.2.0'
+
+export function normalizeModelId(rawId: string): string {
+  const trimmed = rawId.trim()
+  return trimmed.startsWith('models/') ? trimmed.slice(7) : trimmed
+}
+
+export function inferVisionSupport(lowerId: string): boolean {
+  const hints = [
+    'gpt-4o',
+    'gpt-4.1',
+    'gpt-5',
+    'claude-3',
+    'claude-4',
+    'claude-sonnet',
+    'claude-opus',
+    'claude-haiku',
+    'gemini-',
+    'llava',
+    'qwen2.5-vl',
+    'qwen-vl',
+    'pixtral',
+    'llama-3.2-11b-vision',
+    'llama-3.2-90b-vision',
+    'openrouter/auto',
+  ]
+  return hints.some((k) => lowerId.includes(k))
+}
+
+export function schemaHasUnconstrainedObject(schema: Record<string, unknown> | null | undefined): boolean {
+  if (!schema || typeof schema !== 'object') return false
+  const t = schema.type
+  const isObj = t === 'object' || (Array.isArray(t) && t.includes('object'))
+  if (isObj) {
+    const props = schema.properties
+    if (!props || typeof props !== 'object' || Object.keys(props as Record<string, unknown>).length === 0) {
+      return true
+    }
+    for (const val of Object.values(props as Record<string, unknown>)) {
+      if (val && typeof val === 'object' && schemaHasUnconstrainedObject(val as Record<string, unknown>)) {
+        return true
+      }
+    }
+  }
+  if (schema.items && typeof schema.items === 'object') {
+    if (schemaHasUnconstrainedObject(schema.items as Record<string, unknown>)) return true
+  }
+  for (const comb of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const list = schema[comb]
+    if (Array.isArray(list)) {
+      for (const sub of list) {
+        if (sub && typeof sub === 'object' && schemaHasUnconstrainedObject(sub as Record<string, unknown>)) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+export function normalizeSchemaForAnthropic(
+  schema: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = { ...schema }
+  delete out.maxItems
+  delete out.uniqueItems
+  delete out.$schema
+  delete out.$id
+  delete out.title
+  delete out.default
+  if (typeof out.minItems === 'number' && out.minItems > 1) {
+    delete out.minItems
+  }
+
+  const t = out.type
+  const isObj = t === 'object' || (Array.isArray(t) && t.includes('object'))
+  if (isObj) {
+    const props = out.properties
+    if (!props || typeof props !== 'object' || Object.keys(props as Record<string, unknown>).length === 0) {
+      return null
+    }
+    const normProps: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(props as Record<string, unknown>)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const norm = normalizeSchemaForAnthropic(v as Record<string, unknown>)
+        if (norm === null) return null
+        normProps[k] = norm
+      } else {
+        normProps[k] = v
+      }
+    }
+    out.properties = normProps
+    out.additionalProperties = false
+  }
+
+  if (out.items && typeof out.items === 'object' && !Array.isArray(out.items)) {
+    const normItems = normalizeSchemaForAnthropic(out.items as Record<string, unknown>)
+    if (normItems === null) return null
+    out.items = normItems
+  }
+
+  for (const comb of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const list = out[comb]
+    if (Array.isArray(list)) {
+      const normSubs: unknown[] = []
+      for (const sub of list) {
+        if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
+          const norm = normalizeSchemaForAnthropic(sub as Record<string, unknown>)
+          if (norm === null) return null
+          normSubs.push(norm)
+        }
+      }
+      out[comb] = normSubs
+    }
+  }
+
+  return out
+}
+
+export function normalizeAnthropicMessages(
+  messages: Array<{ role?: string; content?: unknown }>,
+): { system: string; messages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> } {
+  const systemParts: string[] = []
+  const anthMessages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> = []
+
+  for (const m of messages) {
+    if (!m || typeof m !== 'object') continue
+    const role = String(m.role ?? 'user')
+    const content = m.content ?? ''
+    if (role === 'system') {
+      const sysText = (typeof content === 'string' ? content : JSON.stringify(content)).trim()
+      if (sysText) systemParts.push(sysText)
+      continue
+    }
+
+    const blocks: Array<Record<string, unknown>> = []
+    if (Array.isArray(content)) {
+      for (const p of content) {
+        if (!p || typeof p !== 'object') continue
+        const part = p as Record<string, any>
+        if (part.type === 'text') {
+          const txt = String(part.text ?? '')
+          if (txt.trim()) blocks.push({ type: 'text', text: txt })
+        } else if (part.type === 'image_url') {
+          const match = String(part.image_url?.url || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s)
+          if (match) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'base64', media_type: match[1], data: match[2] },
+            })
+          }
+        }
+      }
+    } else {
+      const txt = String(content ?? '')
+      if (txt.trim()) blocks.push({ type: 'text', text: txt })
+    }
+
+    if (blocks.length === 0) continue
+
+    const normRole: 'user' | 'assistant' = role === 'assistant' ? 'assistant' : 'user'
+    const last = anthMessages[anthMessages.length - 1]
+    if (last && last.role === normRole) {
+      last.content.push(...blocks)
+    } else {
+      anthMessages.push({ role: normRole, content: blocks })
+    }
+  }
+
+  if (anthMessages.length === 0 || anthMessages[0].role !== 'user') {
+    anthMessages.unshift({
+      role: 'user',
+      content: [{ type: 'text', text: 'Continue.' }],
+    })
+  }
+
+  return {
+    system: systemParts.join('\n\n'),
+    messages: anthMessages,
+  }
+}
 
 export function resolveSessionId(rawSessionId?: unknown): string {
   if (typeof rawSessionId === 'string') {
@@ -113,13 +331,24 @@ export function classifyUpstreamHttpError(
   let errType = ''
   let errCode = ''
   try {
-    const decoded = JSON.parse(rawBody) as Record<string, any>
+    const rawDecoded = JSON.parse(rawBody) as unknown
+    const decoded = (Array.isArray(rawDecoded) && rawDecoded[0] && typeof rawDecoded[0] === 'object'
+      ? rawDecoded[0]
+      : rawDecoded) as Record<string, any>
     if (decoded && typeof decoded === 'object') {
       const err = decoded.error
       if (err && typeof err === 'object') {
         if (typeof err.message === 'string' && err.message.trim()) detail = err.message.trim()
         if (typeof err.type === 'string' && err.type.trim()) errType = err.type.trim()
+        if (typeof err.status === 'string' && err.status.trim()) errType = `${errType} ${err.status.trim()}`.trim()
         if ((typeof err.code === 'string' || typeof err.code === 'number') && String(err.code).trim()) errCode = String(err.code).trim()
+        if (Array.isArray(err.details)) {
+          for (const d of err.details) {
+            if (d && typeof d === 'object' && typeof d.reason === 'string' && d.reason.trim()) {
+              errCode = `${errCode} ${d.reason.trim()}`.trim()
+            }
+          }
+        }
       } else if (typeof err === 'string' && err.trim()) {
         detail = err.trim()
       }
@@ -152,8 +381,14 @@ export function classifyUpstreamHttpError(
     retryAfterSec = Math.max(1, Math.min(300, Number(retryAfterHeader.trim())))
   }
 
-  if (status === 401 || status === 403) {
-    return { code: 'AUTH_INVALID', httpStatus: status, message: 'API key was rejected by the provider.', detail }
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key')
+  ) {
+    return { code: 'AUTH_INVALID', httpStatus: status || 401, message: 'API key was rejected by the provider.', detail }
   }
   if (lower.includes('freeusagelimiterror')) {
     return { code: 'RATE_LIMITED', httpStatus: status || 429, message: 'Provider rate limit or free usage limit reached.', detail, retryAfterSec: retryAfterSec ?? 15 }
@@ -168,8 +403,8 @@ export function classifyUpstreamHttpError(
   ) {
     return { code: 'QUOTA_EXCEEDED', httpStatus: status || 402, message: 'Provider account quota or credits exhausted.', detail }
   }
-  if (status === 429) {
-    return { code: 'RATE_LIMITED', httpStatus: 429, message: 'Provider rate limit reached.', detail, retryAfterSec: retryAfterSec ?? 15 }
+  if (status === 429 || status === 529 || lower.includes('overloaded_error') || lower.includes('overloaded')) {
+    return { code: 'RATE_LIMITED', httpStatus: status || 429, message: 'Provider rate limit or temporary overload reached.', detail, retryAfterSec: retryAfterSec ?? 15 }
   }
   if (
     status === 404 ||
@@ -214,8 +449,36 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
+export function createDevAiMiddleware(
+  repoRoot: string,
+  dataDir: string,
+  options?: DevAiMiddlewareOptions,
+) {
   const devCfgPath = path.join(repoRoot, '.llm-dev-config.json')
+  const localTestConfigPath = path.join(repoRoot, 'test-config.local')
+  const getEnv = () => options?.env ?? process.env
+
+  function readLocalTestConfigKeys(): Record<string, string> {
+    if (options?.readLocalTestConfig === false || !fs.existsSync(localTestConfigPath)) return {}
+    try {
+      const parsed = JSON.parse(fs.readFileSync(localTestConfigPath, 'utf-8')) as Record<string, any>
+      const out: Record<string, string> = {}
+      if (parsed.llm_keys && typeof parsed.llm_keys === 'object') {
+        for (const [k, v] of Object.entries(parsed.llm_keys as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) out[k] = v.trim()
+        }
+      }
+      for (const pid of ['openrouter', 'gemini', 'anthropic', 'openai', 'opencode', 'opencode_go']) {
+        const direct = parsed[`${pid}_api_key`] ?? parsed[`llm_${pid}_api_key`]
+        if (typeof direct === 'string' && direct.trim() && !out[pid]) {
+          out[pid] = direct.trim()
+        }
+      }
+      return out
+    } catch {
+      return {}
+    }
+  }
 
   function readInAppFile(): DevLlmStored | null {
     if (!fs.existsSync(devCfgPath)) return null
@@ -237,14 +500,42 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           const k = saved.keys[cand]?.trim()
           if (k) return { apiKey: k, apiKeySource: 'in-app' }
         }
-      } else if (saved.apiKey?.trim() && sharesApiKeyFamily(saved.provider || provider, provider)) {
-        return { apiKey: saved.apiKey.trim(), apiKeySource: 'in-app' }
+      }
+      if (saved.apiKey?.trim()) {
+        const legacyOwner = saved.apiKeyProvider || saved.provider || provider
+        if (sharesApiKeyFamily(legacyOwner, provider)) {
+          return { apiKey: saved.apiKey.trim(), apiKeySource: 'in-app' }
+        }
       }
     }
     if (envBase.apiKey.trim() && sharesApiKeyFamily(provider, envBase.provider)) {
       return { apiKey: envBase.apiKey.trim(), apiKeySource: 'addon-options' }
     }
+    const env = getEnv()
+    for (const cand of getKeyLookupProviders(provider)) {
+      const envVars = PROVIDER_ENV_KEYS[cand] ?? []
+      for (const vName of envVars) {
+        const val = env[vName]?.trim()
+        if (val) return { apiKey: val, apiKeySource: 'addon-options' }
+      }
+    }
+    const localKeys = readLocalTestConfigKeys()
+    for (const cand of getKeyLookupProviders(provider)) {
+      if (localKeys[cand]) {
+        return { apiKey: localKeys[cand], apiKeySource: 'addon-options' }
+      }
+    }
     return { apiKey: '', apiKeySource: 'none' }
+  }
+
+  function getEnvBase() {
+    const env = getEnv()
+    return {
+      provider: env.LLM_PROVIDER || 'none',
+      apiKey: env.LLM_API_KEY || '',
+      model: env.LLM_MODEL || '',
+      baseUrl: env.LLM_BASE_URL || '',
+    }
   }
 
   function loadEffective(): DevLlmStored & {
@@ -252,14 +543,8 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
     source: 'in-app' | 'addon-options' | 'none'
     hasAddonBaseline: boolean
   } {
-    const envProvider = process.env.LLM_PROVIDER || 'none'
-    const envBase = {
-      provider: envProvider,
-      apiKey: process.env.LLM_API_KEY || '',
-      model: process.env.LLM_MODEL || '',
-      baseUrl: process.env.LLM_BASE_URL || '',
-    }
-    const hasEnv = envProvider !== 'none'
+    const envBase = getEnvBase()
+    const hasEnv = envBase.provider !== 'none'
 
     if (fs.existsSync(devCfgPath)) {
       try {
@@ -271,6 +556,7 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           apiKey: keyInfo.apiKey,
           apiKeySource: keyInfo.apiKeySource,
           keys: saved.keys,
+          providerModels: saved.providerModels,
           model: saved.model ?? '',
           editorModel: saved.editorModel ?? '',
           baseUrl: saved.baseUrl ?? '',
@@ -285,9 +571,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
     }
 
     if (hasEnv) {
+      const keyInfo = resolveStoredKey(envBase.provider, null, envBase)
       return {
         ...envBase,
-        apiKeySource: envBase.apiKey ? 'addon-options' : 'none',
+        apiKey: keyInfo.apiKey,
+        apiKeySource: keyInfo.apiKeySource,
         editorModel: '',
         anonymizeLabels: false,
         capabilities: {},
@@ -311,11 +599,24 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
 
   function toPublicConfig(eff: ReturnType<typeof loadEffective>) {
     const preset = PRESETS.find((p) => p.id === eff.provider)
+    const rawInApp = readInAppFile()
+    const envBase = getEnvBase()
+    const savedKeys: Record<string, { hasApiKey: boolean; maskedApiKey: string; apiKeySource: 'in-app' | 'addon-options' | 'none' }> = {}
+    for (const p of PRESETS) {
+      const resolved = resolveStoredKey(p.id, rawInApp, envBase)
+      savedKeys[p.id] = {
+        hasApiKey: Boolean(resolved.apiKey),
+        maskedApiKey: maskKey(resolved.apiKey),
+        apiKeySource: resolved.apiKeySource,
+      }
+    }
     return {
       provider: eff.provider,
       hasApiKey: Boolean(eff.apiKey),
       maskedApiKey: maskKey(eff.apiKey ?? ''),
       apiKeySource: eff.apiKeySource,
+      savedKeys,
+      providerModels: eff.providerModels ?? {},
       model: eff.model ?? '',
       editorModel: eff.editorModel ?? '',
       effectiveModelLabel: eff.model || preset?.autoModelLabel || 'Automatic (recommended)',
@@ -491,12 +792,26 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         return
       }
       if (req.method === 'DELETE') {
+        const urlObj = new URL(req.url!, `http://${req.headers.host || 'localhost'}`)
+        const targetParam = urlObj.searchParams.get('provider')?.trim() || ''
+        if (targetParam && !VALID_PROVIDER_IDS.has(targetParam)) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: { code: 'BAD_REQUEST', message: `Unsupported provider: ${targetParam}` } }))
+          return
+        }
         if (fs.existsSync(devCfgPath)) {
           const cur = JSON.parse(fs.readFileSync(devCfgPath, 'utf-8')) as DevLlmStored
-          delete cur.apiKey
-          if (cur.keys && cur.provider) {
-            for (const cand of getKeyLookupProviders(cur.provider)) {
+          const target = targetParam || cur.provider || ''
+          if (cur.keys && target) {
+            for (const cand of getKeyLookupProviders(target)) {
               delete cur.keys[cand]
+            }
+          }
+          if (cur.apiKey) {
+            const legacyOwner = cur.apiKeyProvider || cur.provider || target
+            if (!target || sharesApiKeyFamily(legacyOwner, target)) {
+              delete cur.apiKey
+              delete cur.apiKeyProvider
             }
           }
           fs.writeFileSync(devCfgPath, JSON.stringify(cur, null, 2))
@@ -515,6 +830,11 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         if (action === 'save') {
           const prev = loadEffective()
           const nextProv = String(body.provider || 'none')
+          if (!VALID_PROVIDER_IDS.has(nextProv)) {
+            res.statusCode = 400
+            res.end(JSON.stringify({ ok: false, error: { code: 'BAD_REQUEST', message: `Unsupported provider: ${nextProv}` } }))
+            return
+          }
           const sameProv = nextProv === prev.provider
           const keys: Record<string, string> = { ...(prev.keys ?? {}) }
           if (!prev.keys && prev.apiKey && prev.apiKeySource === 'in-app' && prev.provider !== 'none') {
@@ -523,13 +843,40 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
             keys[nextProv] = body.apiKey.trim()
           }
+          const providerModels: Record<string, { model: string; editorModel: string }> = {
+            ...(prev.providerModels ?? {}),
+          }
+          if (prev.provider && prev.provider !== 'none' && !providerModels[prev.provider]) {
+            providerModels[prev.provider] = {
+              model: prev.model ?? '',
+              editorModel: prev.editorModel ?? '',
+            }
+          }
+          const remembered = providerModels[nextProv] ?? { model: '', editorModel: '' }
+          const nextModel =
+            typeof body.model === 'string'
+              ? body.model.trim()
+              : sameProv
+                ? (prev.model ?? '')
+                : remembered.model
+          const nextEditorModel =
+            typeof body.editorModel === 'string'
+              ? body.editorModel.trim()
+              : sameProv
+                ? (prev.editorModel ?? '')
+                : remembered.editorModel
+          if (nextProv !== 'none') {
+            providerModels[nextProv] = { model: nextModel, editorModel: nextEditorModel }
+          }
           const nextCfg: DevLlmStored = {
             provider: nextProv,
             keys,
-            model: typeof body.model === 'string' ? body.model.trim() : sameProv ? prev.model : '',
-            editorModel: typeof body.editorModel === 'string' ? body.editorModel.trim() : sameProv ? prev.editorModel : '',
+            providerModels,
+            model: nextModel,
+            editorModel: nextEditorModel,
             baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : sameProv ? prev.baseUrl : '',
             anonymizeLabels: body.anonymizeLabels !== undefined ? Boolean(body.anonymizeLabels) : prev.anonymizeLabels,
+            capabilities: sameProv ? prev.capabilities : {},
           }
           fs.writeFileSync(devCfgPath, JSON.stringify(nextCfg, null, 2))
           res.end(JSON.stringify({ ok: true, config: toPublicConfig(loadEffective()) }))
@@ -540,20 +887,40 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
         const rawInApp = readInAppFile()
         const draft = (body.draft || {}) as Record<string, any>
         const effProvider = draft.provider || savedEff.provider
-        const envBase = { provider: process.env.LLM_PROVIDER || 'none', apiKey: process.env.LLM_API_KEY || '' }
+        const providerChanged = effProvider !== savedEff.provider
+        const envBase = getEnvBase()
         const inheritedKey = resolveStoredKey(effProvider, rawInApp, envBase)
         const draftKey = typeof draft.apiKey === 'string' && draft.apiKey.trim() ? draft.apiKey.trim() : ''
+        const nextModel =
+          draft.model !== undefined
+            ? String(draft.model).trim()
+            : providerChanged
+              ? ''
+              : (savedEff.model ?? '')
+        const nextEditorModel =
+          draft.editorModel !== undefined
+            ? String(draft.editorModel).trim()
+            : providerChanged
+              ? ''
+              : (savedEff.editorModel ?? '')
+        const nextBaseUrl =
+          draft.baseUrl !== undefined
+            ? String(draft.baseUrl).trim()
+            : providerChanged
+              ? ''
+              : (savedEff.baseUrl ?? '')
+        const hasDraftOverride =
+          providerChanged ||
+          Boolean(draftKey) ||
+          nextModel !== (savedEff.model ?? '') ||
+          nextBaseUrl !== (savedEff.baseUrl ?? '')
+
         const eff = {
           ...savedEff,
           provider: effProvider,
-          model: draft.model !== undefined ? String(draft.model).trim() : savedEff.model,
-          editorModel: draft.editorModel !== undefined ? String(draft.editorModel).trim() : savedEff.editorModel,
-          baseUrl:
-            draft.baseUrl !== undefined
-              ? String(draft.baseUrl).trim()
-              : effProvider === savedEff.provider
-                ? savedEff.baseUrl
-                : '',
+          model: nextModel,
+          editorModel: nextEditorModel,
+          baseUrl: nextBaseUrl,
           apiKey: draftKey || inheritedKey.apiKey,
           apiKeySource: draftKey ? ('in-app' as const) : inheritedKey.apiKeySource,
         }
@@ -585,7 +952,10 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
               if (tagsResp.ok) {
                 const tagsJson = (await tagsResp.json()) as Record<string, any>
                 models = ((tagsJson.models || []) as Array<Record<string, any>>)
-                  .map((m) => ({ id: String(m.name || ''), name: String(m.name || ''), vision: true, free: true }))
+                  .map((m) => {
+                    const id = normalizeModelId(String(m.name || ''))
+                    return { id, name: id, vision: inferVisionSupport(id.toLowerCase()), free: true }
+                  })
                   .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
               }
             } catch { /* fall through to /models */ }
@@ -593,17 +963,52 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           if (models.length === 0) {
             const resp = await fetch(`${baseUrl}/models`, { headers })
             if (!resp.ok) {
-              const errText = await resp.text()
-              const classified = classifyUpstreamHttpError(resp.status, errText, resp.headers.get('retry-after'))
-              res.statusCode = classified.httpStatus
-              res.end(JSON.stringify({ ok: false, error: { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider } }))
-              return
+              if (preset.adapter === 'anthropic' && resp.status === 404) {
+                models = [
+                  { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', vision: true, free: false },
+                  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', vision: true, free: false },
+                  { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', vision: true, free: false },
+                ]
+              } else {
+                const errText = await resp.text()
+                const classified = classifyUpstreamHttpError(resp.status, errText, resp.headers.get('retry-after'))
+                res.statusCode = classified.httpStatus
+                res.end(JSON.stringify({ ok: false, error: { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider } }))
+                return
+              }
+            } else {
+              const json = (await resp.json()) as Record<string, any>
+              const rawList = (json.data || json.models || []) as Array<Record<string, any>>
+              const seen = new Set<string>()
+              models = []
+              for (const m of rawList) {
+                const id = normalizeModelId(String(m.id || m.name || ''))
+                if (!id || seen.has(id)) continue
+                const lower = id.toLowerCase()
+                if (NOISE_PATTERNS.some((p) => lower.includes(p))) continue
+                seen.add(id)
+                const arch = m.architecture && typeof m.architecture === 'object' ? m.architecture : {}
+                const modality = String(arch.modality || '').toLowerCase()
+                const inputMods = Array.isArray(arch.input_modalities) ? arch.input_modalities : []
+                const hasVision =
+                  modality.includes('image') ||
+                  inputMods.includes('image') ||
+                  inferVisionSupport(lower)
+                const pricing = m.pricing && typeof m.pricing === 'object' ? m.pricing : {}
+                const isFree =
+                  lower.includes(':free') ||
+                  (pricing.prompt !== undefined &&
+                    pricing.completion !== undefined &&
+                    Number(pricing.prompt) === 0 &&
+                    Number(pricing.completion) === 0)
+                models.push({
+                  id,
+                  name: String(m.display_name || m.name || id),
+                  vision: hasVision,
+                  free: isFree,
+                })
+              }
             }
-            const json = (await resp.json()) as Record<string, any>
-            const rawList = (json.data || json.models || []) as Array<Record<string, any>>
-            models = rawList
-              .map((m) => ({ id: String(m.id || m.name || ''), name: String(m.name || m.id || ''), vision: true, free: String(m.id || '').includes(':free') }))
-              .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
           }
 
           if (action === 'models') {
@@ -612,26 +1017,36 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
           }
           const explicitModel = (eff.model || '').trim()
           const resolvedModel = explicitModel || preset.defaultModel || pickAutoModel(eff.provider, models)
+          const normExplicit = normalizeModelId(explicitModel)
+          const normResolved = normalizeModelId(resolvedModel)
           let modelFound = true
           let modelWarning: string | null = null
-          if (explicitModel && models.length > 0 && !models.some((m) => m.id === explicitModel)) {
+          if (explicitModel && models.length > 0 && !models.some((m) => normalizeModelId(m.id) === normExplicit)) {
             modelFound = false
             modelWarning = `Model '${explicitModel}' was not found in the ${preset.label} model list (${models.length} available). Reset to Automatic or pick a listed model.`
           }
-          res.end(JSON.stringify({
+          const matchedResolved = models.find((m) => normalizeModelId(m.id) === normResolved)
+          const visionReady = matchedResolved
+            ? matchedResolved.vision
+            : preset.adapter !== 'home_assistant' && inferVisionSupport(normResolved.toLowerCase())
+
+          const probe = {
             ok: true,
-            probe: {
-              ok: true,
-              provider: eff.provider,
-              resolvedModel,
-              modelFound,
-              modelWarning,
-              latencyMs: Date.now() - start,
-              modelCount: models.length,
-              visionReady: true,
-              structuredOutputTier: 1,
-            },
-          }))
+            provider: eff.provider,
+            resolvedModel,
+            modelFound,
+            modelWarning,
+            latencyMs: Date.now() - start,
+            modelCount: models.length,
+            visionReady,
+            structuredOutputTier: preset.adapter === 'home_assistant' ? 2 : 1,
+            checkedAt: new Date().toISOString(),
+          }
+          if (!hasDraftOverride && rawInApp) {
+            rawInApp.capabilities = probe
+            fs.writeFileSync(devCfgPath, JSON.stringify(rawInApp, null, 2))
+          }
+          res.end(JSON.stringify({ ok: true, probe }))
         } catch (err: unknown) {
           res.statusCode = 502
           res.end(JSON.stringify({ ok: false, error: { code: 'NETWORK_UNREACHABLE', message: err instanceof Error ? err.message : String(err) } }))
@@ -720,64 +1135,178 @@ export function createDevAiMiddleware(repoRoot: string, dataDir: string) {
             return
           }
         }
+        const responseSchema =
+          body.responseSchema && typeof body.responseSchema === 'object'
+            ? (body.responseSchema as Record<string, unknown>)
+            : null
         let content = ''
+        let usage: Record<string, unknown> | null = null
+        let doneMeta: Record<string, unknown> = { model, provider: eff.provider }
+
         if (preset.adapter === 'anthropic') {
-          const msgs = (body.messages || []) as Array<{ role: string; content: any }>
-          const system = msgs.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n\n')
-          const anthMessages = msgs
-            .filter((m) => m.role !== 'system')
-            .map((m) => ({
-              role: m.role === 'assistant' ? 'assistant' : 'user',
-              content: Array.isArray(m.content)
-                ? m.content.map((p: any) => {
-                    if (p.type === 'image_url') {
-                      const match = String(p.image_url?.url || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s)
-                      if (match) {
-                        return { type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } }
-                      }
-                    }
-                    return { type: 'text', text: String(p.text ?? '') }
-                  })
-                : String(m.content ?? ''),
-            }))
-          const upstream = await fetch(`${baseUrl}/messages`, {
-            method: 'POST',
-            headers: upstreamHeaders,
-            body: JSON.stringify({ model, max_tokens: 4096, ...(system ? { system } : {}), messages: anthMessages }),
-          })
-          if (!upstream.ok) {
-            const text = await upstream.text()
-            const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
-            emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+          const normalized = normalizeAnthropicMessages((body.messages || []) as Array<{ role?: string; content?: unknown }>)
+          const normalizedSchema = responseSchema ? normalizeSchemaForAnthropic(responseSchema) : null
+          const modes: Array<'output_config' | 'forced_tool' | 'plain'> = !responseSchema
+            ? ['plain']
+            : normalizedSchema
+              ? ['output_config', 'forced_tool', 'plain']
+              : ['forced_tool', 'plain']
+
+          let completed = false
+          for (const mode of modes) {
+            const payload: Record<string, unknown> = {
+              model,
+              max_tokens: 8192,
+              ...(normalized.system ? { system: normalized.system } : {}),
+              messages: normalized.messages,
+            }
+            if (mode === 'output_config' && normalizedSchema) {
+              payload.output_config = {
+                format: { type: 'json_schema', schema: normalizedSchema },
+              }
+            } else if (mode === 'forced_tool' && responseSchema) {
+              payload.tools = [
+                {
+                  name: 'emit_home_authoring',
+                  description: 'Return the structured HomeSpec or HomePatch JSON output.',
+                  input_schema: responseSchema,
+                },
+              ]
+              payload.tool_choice = { type: 'tool', name: 'emit_home_authoring' }
+            }
+
+            const upstream = await fetch(`${baseUrl}/messages`, {
+              method: 'POST',
+              headers: upstreamHeaders,
+              body: JSON.stringify(payload),
+            })
+            if (!upstream.ok) {
+              const text = await upstream.text()
+              const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
+              const canDowngrade =
+                mode !== 'plain' &&
+                !['AUTH_INVALID', 'VISION_UNSUPPORTED', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED'].includes(
+                  classified.code,
+                ) &&
+                (upstream.status === 400 || upstream.status === 422)
+              if (canDowngrade) continue
+              emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+              res.end()
+              return
+            }
+            const json = (await upstream.json()) as Record<string, any>
+            if (json.type === 'error' || json.error) {
+              const errType = String(json.error?.type || '').toLowerCase()
+              const errStatus = errType === 'overloaded_error' ? 529 : 502
+              const classified = classifyUpstreamHttpError(errStatus, JSON.stringify(json), null)
+              emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+              res.end()
+              return
+            }
+            content = ((json.content || []) as Array<Record<string, any>>)
+              .map((b) => (b.type === 'text' ? String(b.text ?? '') : b.type === 'tool_use' ? JSON.stringify(b.input) : ''))
+              .join('')
+            if (json.usage && typeof json.usage === 'object') {
+              usage = {
+                ...json.usage,
+                ...(typeof json.usage.input_tokens === 'number' && typeof json.usage.output_tokens === 'number'
+                  ? { total_tokens: json.usage.input_tokens + json.usage.output_tokens }
+                  : {}),
+              }
+            }
+            doneMeta = { model, provider: eff.provider, mode }
+            completed = true
+            break
+          }
+          if (!completed) {
+            emit('error', { code: 'PROVIDER_REJECTED', message: 'Anthropic rejected all structured output modes.' })
             res.end()
             return
           }
-          const json = (await upstream.json()) as Record<string, any>
-          content = ((json.content || []) as Array<Record<string, any>>)
-            .map((b) => (b.type === 'text' ? String(b.text ?? '') : b.type === 'tool_use' ? JSON.stringify(b.input) : ''))
-            .join('')
         } else {
-          const upstream = await fetch(`${baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: upstreamHeaders,
-            body: JSON.stringify({ model, messages: body.messages || [], stream: false }),
-          })
-          if (!upstream.ok) {
-            const text = await upstream.text()
-            const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
-            emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+          const tiers: Array<1 | 2 | 3> = !responseSchema
+            ? [3]
+            : eff.provider === 'gemini' && schemaHasUnconstrainedObject(responseSchema)
+              ? [2, 3]
+              : [1, 2, 3]
+
+          let completed = false
+          for (const tier of tiers) {
+            const payload: Record<string, unknown> = {
+              model,
+              messages: body.messages || [],
+              stream: false,
+            }
+            if (tier === 1 && responseSchema) {
+              payload.response_format = {
+                type: 'json_schema',
+                json_schema: {
+                  name: 'home_authoring_response',
+                  strict: false,
+                  schema: responseSchema,
+                },
+              }
+            } else if (tier === 2) {
+              payload.response_format = { type: 'json_object' }
+            }
+
+            const upstream = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers: upstreamHeaders,
+              body: JSON.stringify(payload),
+            })
+            if (!upstream.ok) {
+              const text = await upstream.text()
+              const classified = classifyUpstreamHttpError(upstream.status, text, upstream.headers.get('retry-after'))
+              const lowerDetail = classified.detail.toLowerCase()
+              const isFormatReject =
+                (upstream.status === 400 || upstream.status === 422) &&
+                !['AUTH_INVALID', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'VISION_UNSUPPORTED'].includes(
+                  classified.code,
+                ) &&
+                (lowerDetail.includes('response_format') ||
+                  lowerDetail.includes('json_schema') ||
+                  lowerDetail.includes('json_object') ||
+                  lowerDetail.includes('structured') ||
+                  lowerDetail.includes('response_schema') ||
+                  lowerDetail.includes('properties: should be non-empty') ||
+                  lowerDetail.includes('invalid_argument') ||
+                  lowerDetail.includes('additionalproperties'))
+              if (tier < 3 && isFormatReject) continue
+              emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+              res.end()
+              return
+            }
+            const json = (await upstream.json()) as Record<string, any>
+            if (json.error) {
+              const rawCode = Number(json.error?.code)
+              const errStatus = rawCode >= 400 && rawCode < 600 ? rawCode : 502
+              const classified = classifyUpstreamHttpError(errStatus, JSON.stringify(json), null)
+              emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
+              res.end()
+              return
+            }
+            content = String(json.choices?.[0]?.message?.content ?? '')
+            if (json.usage && typeof json.usage === 'object') {
+              usage = json.usage as Record<string, unknown>
+            }
+            doneMeta = { model, provider: eff.provider, tier }
+            completed = true
+            break
+          }
+          if (!completed) {
+            emit('error', { code: 'PROVIDER_REJECTED', message: 'Provider rejected all structured output tiers.' })
             res.end()
             return
           }
-          const json = (await upstream.json()) as Record<string, any>
-          content = String(json.choices?.[0]?.message?.content ?? '')
         }
         emit('delta', { text: content })
         try {
           const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1').trim())
           if (parsed && typeof parsed === 'object') emit('json', { data: parsed })
         } catch { /* non-JSON text */ }
-        emit('done', { model, provider: eff.provider })
+        if (usage) emit('usage', usage)
+        emit('done', doneMeta)
       } catch (err: unknown) {
         emit('error', { code: 'NETWORK_UNREACHABLE', detail: err instanceof Error ? err.message : String(err) })
       }

@@ -291,4 +291,44 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     expect(svg).toContain('dominant-baseline="hanging"')
     expect(svg).toContain('Living Room')
   })
+
+  it('strips models/ prefix, filters Gemini noise models, and classifies Gemini array-wrapped 400 + Anthropic 529 errors', () => {
+    const filtered = filterChatModels([
+      { id: 'models/gemini-2.5-flash', name: 'Gemini 2.5 Flash', vision: true },
+      { id: 'models/imagen-3.0-generate-002', name: 'Imagen 3' },
+      { id: 'models/veo-2.0-generate-001', name: 'Veo 2' },
+      { id: 'models/aqa', name: 'AQA' },
+      { id: 'models/learnlm-2.0-flash', name: 'LearnLM' },
+      { id: 'models/gemini-2.0-flash-exp-image-generation', name: 'Image Gen' },
+      { id: 'models/gemini-robotics-er', name: 'Robotics' },
+      { id: 'models/computer-use-preview', name: 'Computer Use' },
+    ])
+    expect(filtered.map((m) => m.id)).toEqual(['gemini-2.5-flash'])
+
+    const geminiBadKey = mapToAiUiError({
+      code: 'PROVIDER_REJECTED',
+      httpStatus: 400,
+      apiKeySource: 'in-app',
+      detail: JSON.stringify([
+        {
+          error: {
+            code: 400,
+            message: 'API key not valid. Please pass a valid API key.',
+            status: 'INVALID_ARGUMENT',
+            details: [{ reason: 'API_KEY_INVALID' }],
+          },
+        },
+      ]),
+    })
+    expect(geminiBadKey.code).toBe('AUTH_INVALID')
+    expect(geminiBadKey.detail).toContain('API key not valid')
+
+    const anthropicOverloaded = mapToAiUiError({
+      code: 'NETWORK_UNREACHABLE',
+      httpStatus: 529,
+      detail: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+    })
+    expect(anthropicOverloaded.code).toBe('RATE_LIMITED')
+    expect(anthropicOverloaded.retryable).toBe(true)
+  })
 })

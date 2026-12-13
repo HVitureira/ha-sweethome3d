@@ -36,11 +36,24 @@ export interface LlmCapabilities {
   checkedAt?: string
 }
 
+export interface SavedKeyInfo {
+  hasApiKey: boolean
+  maskedApiKey: string
+  apiKeySource: 'in-app' | 'addon-options' | 'none'
+}
+
+export interface ProviderModelMemory {
+  model: string
+  editorModel: string
+}
+
 export interface PublicLlmConfig {
   provider: string
   hasApiKey: boolean
   maskedApiKey: string
   apiKeySource: 'in-app' | 'addon-options' | 'none'
+  savedKeys?: Record<string, SavedKeyInfo>
+  providerModels?: Record<string, ProviderModelMemory>
   model: string
   editorModel: string
   effectiveModelLabel: string
@@ -275,8 +288,15 @@ export async function resetLlmConfigToAddon(fetchImpl: typeof fetch = fetch): Pr
   return data.config as PublicLlmConfig
 }
 
-export async function deleteInAppLlmSecret(fetchImpl: typeof fetch = fetch): Promise<PublicLlmConfig> {
-  const res = await fetchImpl('llmConfig.php', { method: 'DELETE', credentials: 'same-origin' })
+export async function deleteInAppLlmSecret(
+  provider?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PublicLlmConfig> {
+  const url =
+    provider && provider.trim()
+      ? `llmConfig.php?provider=${encodeURIComponent(provider.trim())}`
+      : 'llmConfig.php'
+  const res = await fetchImpl(url, { method: 'DELETE', credentials: 'same-origin' })
   const data = await res.json().catch(() => ({}))
   if (!res.ok || !data?.ok) {
     throw new AiClientError(mapToAiUiError(data?.error ?? { code: 'NETWORK_UNREACHABLE', message: `HTTP ${res.status}` }))

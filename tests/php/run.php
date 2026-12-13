@@ -142,7 +142,7 @@ try {
         // Baseline from add-on options.json
         $pubBaseline = $store->getPublicConfig();
         assertSame('openrouter', $pubBaseline['provider'], 'baseline provider');
-        assertSame('addon', $pubBaseline['source'], 'baseline source');
+        assertSame('addon-options', $pubBaseline['source'], 'baseline source');
         assertTrue($pubBaseline['hasApiKey'], 'baseline key present');
         assertTrue(!str_contains($pubBaseline['maskedApiKey'], 'baseline-secret'), 'masked key must redact body');
 
@@ -154,7 +154,7 @@ try {
             'anonymizeLabels' => true,
         ]);
         assertSame('opencode_go', $pubOverride['provider'], 'override provider');
-        assertSame('in_app', $pubOverride['source'], 'override source');
+        assertSame('in-app', $pubOverride['source'], 'override source');
         assertTrue($pubOverride['anonymizeLabels'], 'anonymizeLabels persisted');
 
         $rawEnc = (string)file_get_contents($llmDir . '/secrets.enc');
@@ -172,7 +172,62 @@ try {
         assertTrue(!is_file($llmDir . '/secrets.enc'), 'secrets.enc deleted');
         $pubReset = $store->resetToAddon();
         assertSame('openrouter', $pubReset['provider'], 'reset restores add-on provider');
-        assertSame('addon', $pubReset['source'], 'reset restores add-on source');
+        assertSame('addon-options', $pubReset['source'], 'reset restores add-on source');
+    });
+
+    test('LlmConfigStore supports multi-key vault savedKeys, providerModels memory, and provider-scoped revocation', function () use ($tmpRoot) {
+        $llmDir = $tmpRoot . '/llm-store-multi';
+        $optionsPath = $tmpRoot . '/options-multi.json';
+        file_put_contents($optionsPath, json_encode([
+            'llm_provider' => 'openrouter',
+            'llm_api_key' => 'sk-or-addon-key-0000',
+            'llm_model' => 'anthropic/claude-sonnet-4',
+        ]));
+
+        $store = new LlmConfigStore($llmDir, $optionsPath);
+        $store->saveInAppConfig([
+            'provider' => 'openrouter',
+            'apiKey' => 'sk-or-inapp-key-1111',
+            'model' => 'openai/gpt-4.1-mini',
+            'editorModel' => 'google/gemini-2.5-flash',
+        ]);
+        $store->saveInAppConfig([
+            'provider' => 'gemini',
+            'apiKey' => 'AIzaSy-gemini-key-2222',
+            'model' => 'gemini-2.5-pro',
+        ]);
+        $pub = $store->saveInAppConfig([
+            'provider' => 'anthropic',
+            'apiKey' => 'sk-ant-claude-key-3333',
+            'model' => 'claude-sonnet-4-5',
+        ]);
+
+        // Public config exposes masked savedKeys with zero raw secret leakage
+        $encoded = json_encode($pub);
+        assertTrue(!str_contains($encoded, 'inapp-key-1111'), 'no raw openrouter key in public config');
+        assertTrue(!str_contains($encoded, 'gemini-key-2222'), 'no raw gemini key in public config');
+        assertTrue(!str_contains($encoded, 'claude-key-3333'), 'no raw anthropic key in public config');
+        assertTrue($pub['savedKeys']['openrouter']['hasApiKey'], 'openrouter savedKey flagged');
+        assertTrue($pub['savedKeys']['gemini']['hasApiKey'], 'gemini savedKey flagged');
+        assertTrue($pub['savedKeys']['anthropic']['hasApiKey'], 'anthropic savedKey flagged');
+        assertTrue(!$pub['savedKeys']['openai']['hasApiKey'], 'openai has no key');
+
+        // Provider model memory recalls openrouter model when switching back omitting model
+        $backOr = $store->saveInAppConfig(['provider' => 'openrouter']);
+        assertSame('openai/gpt-4.1-mini', $backOr['model'], 'recalled openrouter primary model');
+        assertSame('google/gemini-2.5-flash', $backOr['editorModel'], 'recalled openrouter editor model');
+
+        // Scoped revocation deletes ONLY gemini while keeping secrets.enc and openrouter/anthropic intact
+        $afterDelGem = $store->clearInAppSecret('gemini');
+        assertTrue(is_file($llmDir . '/secrets.enc'), 'secrets.enc kept while other keys remain');
+        assertTrue(!$afterDelGem['savedKeys']['gemini']['hasApiKey'], 'gemini key removed');
+        assertTrue($afterDelGem['savedKeys']['openrouter']['hasApiKey'], 'openrouter key preserved');
+        assertTrue($afterDelGem['savedKeys']['anthropic']['hasApiKey'], 'anthropic key preserved');
+
+        // Removing remaining keys unlinks secrets.enc completely
+        $store->clearInAppSecret('openrouter');
+        $store->clearInAppSecret('anthropic');
+        assertTrue(!is_file($llmDir . '/secrets.enc'), 'secrets.enc unlinked when vault empties');
     });
 
     // -------------------------------------------------------------------------
@@ -238,10 +293,70 @@ try {
             ['id' => 'text-embedding-3-large'],
             ['id' => 'tts-1'],
             ['id' => 'dall-e-3'],
+            ['id' => 'models/gemini-2.5-flash'],
+            ['id' => 'models/imagen-3.0-generate-002'],
+            ['id' => 'models/veo-2.0-generate-001'],
+            ['id' => 'models/aqa'],
+            ['id' => 'models/learnlm-2.0-flash'],
+            ['id' => 'models/gemini-2.0-flash-exp-image-generation'],
             ['id' => 'claude-sonnet-4'],
         ]);
         $ids = array_column($filtered, 'id');
-        assertSame(['gpt-4o', 'claude-sonnet-4'], $ids, 'filters non-chat noise models');
+        assertSame(['gpt-4o', 'gemini-2.5-flash', 'claude-sonnet-4'], $ids, 'filters non-chat noise models and strips models/ prefix');
+
+        // Schema & Anthropic normalization tests
+        $strictSchema = [
+            'type' => 'object',
+            'required' => ['name', 'points'],
+            'properties' => [
+                'name' => ['type' => 'string'],
+                'points' => [
+                    'type' => 'array',
+                    'items' => ['type' => 'array', 'items' => ['type' => 'number'], 'minItems' => 2, 'maxItems' => 2],
+                ],
+            ],
+        ];
+        assertTrue(!LlmClient::schemaHasUnconstrainedObject($strictSchema), 'strict schema has no unconstrained objects');
+        $normAnth = LlmClient::normalizeSchemaForAnthropic($strictSchema);
+        assertTrue(is_array($normAnth) && ($normAnth['additionalProperties'] ?? null) === false, 'injects additionalProperties: false');
+        assertTrue(!isset($normAnth['properties']['points']['items']['maxItems']), 'strips maxItems');
+        assertTrue(!isset($normAnth['properties']['points']['items']['minItems']), 'strips minItems > 1');
+
+        $patchSchema = [
+            'type' => 'object',
+            'properties' => [
+                'ops' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['room' => ['type' => 'object']]]],
+            ],
+        ];
+        assertTrue(LlmClient::schemaHasUnconstrainedObject($patchSchema), 'detects unconstrained object node');
+        assertSame(null, LlmClient::normalizeSchemaForAnthropic($patchSchema), 'returns null for unconstrained object schema');
+
+        // Anthropic message alternation & empty-block stripping
+        $normMsgs = LlmClient::normalizeAnthropicMessages([
+            ['role' => 'system', 'content' => 'System prompt'],
+            ['role' => 'assistant', 'content' => 'Early assistant'],
+            ['role' => 'user', 'content' => 'Hi'],
+            ['role' => 'user', 'content' => 'Again'],
+            ['role' => 'assistant', 'content' => '   '],
+        ]);
+        assertSame('System prompt', $normMsgs['system'], 'extracts system prompt');
+        assertSame('user', $normMsgs['messages'][0]['role'], 'ensures first turn is user');
+        assertSame(3, count($normMsgs['messages']), 'coalesces consecutive user turns and drops empty assistant');
+
+        // Gemini array-wrapped 400 API_KEY_INVALID & Anthropic 529 overloaded_error
+        $gemEx = LlmClient::mapHttpError(
+            400,
+            '[{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}]',
+            []
+        );
+        assertSame('AUTH_INVALID', $gemEx->errorCode, 'Gemini 400 API_KEY_INVALID maps to AUTH_INVALID');
+
+        $anthEx = LlmClient::mapHttpError(
+            529,
+            '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+            []
+        );
+        assertSame('RATE_LIMITED', $anthEx->errorCode, 'Anthropic 529 overloaded_error maps to RATE_LIMITED');
     });
 
     // -------------------------------------------------------------------------

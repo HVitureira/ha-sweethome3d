@@ -74,7 +74,207 @@ class LlmClient
         'veo-',
         'sora',
         'omni-moderation',
+        'aqa',
+        'learnlm',
+        'image-generation',
+        'robotics',
+        'computer-use',
     ];
+
+    public static function normalizeModelId(string $id): string
+    {
+        $trimmed = trim($id);
+        if (str_starts_with($trimmed, 'models/')) {
+            return substr($trimmed, 7);
+        }
+        return $trimmed;
+    }
+
+    /**
+     * Check whether a JSON Schema contains any unconstrained object node
+     * (type: "object" with missing or empty properties), which Gemini's
+     * response_schema and Anthropic's output_config.format reject with HTTP 400.
+     */
+    public static function schemaHasUnconstrainedObject(array $schema): bool
+    {
+        $type = $schema['type'] ?? null;
+        $isObj = ($type === 'object') || (is_array($type) && in_array('object', $type, true));
+        if ($isObj) {
+            $props = $schema['properties'] ?? null;
+            if (!is_array($props) || count($props) === 0) {
+                return true;
+            }
+            foreach ($props as $propSchema) {
+                if (is_array($propSchema) && self::schemaHasUnconstrainedObject($propSchema)) {
+                    return true;
+                }
+            }
+        }
+        if (isset($schema['items']) && is_array($schema['items'])) {
+            if (self::schemaHasUnconstrainedObject($schema['items'])) {
+                return true;
+            }
+        }
+        foreach (['anyOf', 'oneOf', 'allOf'] as $comb) {
+            if (isset($schema[$comb]) && is_array($schema[$comb])) {
+                foreach ($schema[$comb] as $sub) {
+                    if (is_array($sub) && self::schemaHasUnconstrainedObject($sub)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Normalize a JSON Schema for Anthropic's GA output_config.format (json_schema):
+     *   - Inject additionalProperties: false on every object node
+     *   - Strip unsupported array/metadata constraints (maxItems, uniqueItems, minItems > 1)
+     *   - Return null if any object node is unconstrained (empty/missing properties) so
+     *     the caller routes directly to forced_tool without a wasted HTTP 400 round-trip.
+     */
+    public static function normalizeSchemaForAnthropic(array $schema): ?array
+    {
+        $out = $schema;
+        unset($out['maxItems'], $out['uniqueItems'], $out['$schema'], $out['$id'], $out['title'], $out['default']);
+        if (isset($out['minItems']) && (int)$out['minItems'] > 1) {
+            unset($out['minItems']);
+        }
+
+        $type = $out['type'] ?? null;
+        $isObj = ($type === 'object') || (is_array($type) && in_array('object', $type, true));
+        if ($isObj) {
+            $props = $out['properties'] ?? null;
+            if (!is_array($props) || count($props) === 0) {
+                return null;
+            }
+            $normProps = [];
+            foreach ($props as $k => $propSchema) {
+                if (is_array($propSchema)) {
+                    $norm = self::normalizeSchemaForAnthropic($propSchema);
+                    if ($norm === null) {
+                        return null;
+                    }
+                    $normProps[$k] = $norm;
+                } else {
+                    $normProps[$k] = $propSchema;
+                }
+            }
+            $out['properties'] = $normProps;
+            $out['additionalProperties'] = false;
+        }
+
+        if (isset($out['items']) && is_array($out['items'])) {
+            $normItems = self::normalizeSchemaForAnthropic($out['items']);
+            if ($normItems === null) {
+                return null;
+            }
+            $out['items'] = $normItems;
+        }
+
+        foreach (['anyOf', 'oneOf', 'allOf'] as $comb) {
+            if (isset($out[$comb]) && is_array($out[$comb])) {
+                $normSubs = [];
+                foreach ($out[$comb] as $sub) {
+                    if (is_array($sub)) {
+                        $norm = self::normalizeSchemaForAnthropic($sub);
+                        if ($norm === null) {
+                            return null;
+                        }
+                        $normSubs[] = $norm;
+                    }
+                }
+                $out[$comb] = $normSubs;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Normalize OpenAI-style messages into Anthropic system + strictly alternating user/assistant turns.
+     * Strips empty blocks, coalesces consecutive same-role turns, and ensures the first turn is user.
+     */
+    public static function normalizeAnthropicMessages(array $messages): array
+    {
+        $systemParts = [];
+        $anthMessages = [];
+
+        foreach ($messages as $m) {
+            if (!is_array($m)) {
+                continue;
+            }
+            $role = (string)($m['role'] ?? 'user');
+            $content = $m['content'] ?? '';
+            if ($role === 'system') {
+                $sysText = trim(is_string($content) ? $content : (string)json_encode($content, JSON_UNESCAPED_SLASHES));
+                if ($sysText !== '') {
+                    $systemParts[] = $sysText;
+                }
+                continue;
+            }
+
+            $blocks = [];
+            if (is_array($content)) {
+                foreach ($content as $part) {
+                    if (!is_array($part)) {
+                        continue;
+                    }
+                    if (($part['type'] ?? '') === 'text') {
+                        $txt = (string)($part['text'] ?? '');
+                        if (trim($txt) !== '') {
+                            $blocks[] = ['type' => 'text', 'text' => $txt];
+                        }
+                    } elseif (($part['type'] ?? '') === 'image_url') {
+                        $dataUrl = (string)($part['image_url']['url'] ?? '');
+                        if (preg_match('#^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$#s', $dataUrl, $matches)) {
+                            $blocks[] = [
+                                'type' => 'image',
+                                'source' => [
+                                    'type' => 'base64',
+                                    'media_type' => $matches[1],
+                                    'data' => $matches[2],
+                                ],
+                            ];
+                        }
+                    }
+                }
+            } else {
+                $txt = (string)$content;
+                if (trim($txt) !== '') {
+                    $blocks[] = ['type' => 'text', 'text' => $txt];
+                }
+            }
+
+            if (count($blocks) === 0) {
+                continue;
+            }
+
+            $normRole = $role === 'assistant' ? 'assistant' : 'user';
+            $lastIdx = count($anthMessages) - 1;
+            if ($lastIdx >= 0 && $anthMessages[$lastIdx]['role'] === $normRole) {
+                $anthMessages[$lastIdx]['content'] = array_merge($anthMessages[$lastIdx]['content'], $blocks);
+            } else {
+                $anthMessages[] = [
+                    'role' => $normRole,
+                    'content' => $blocks,
+                ];
+            }
+        }
+
+        if (count($anthMessages) === 0 || $anthMessages[0]['role'] !== 'user') {
+            array_unshift($anthMessages, [
+                'role' => 'user',
+                'content' => [['type' => 'text', 'text' => 'Continue.']],
+            ]);
+        }
+
+        return [
+            'system' => implode("\n\n", $systemParts),
+            'messages' => $anthMessages,
+        ];
+    }
 
     /**
      * Validate an outbound LLM URL against SSRF targets.
@@ -222,7 +422,8 @@ class LlmClient
         $out = [];
         $seen = [];
         foreach ($models as $m) {
-            $id = is_array($m) ? trim((string)($m['id'] ?? '')) : trim((string)$m);
+            $rawId = is_array($m) ? trim((string)($m['id'] ?? '')) : trim((string)$m);
+            $id = self::normalizeModelId($rawId);
             if ($id === '' || isset($seen[$id])) {
                 continue;
             }
@@ -454,7 +655,7 @@ class LlmClient
                     if (!is_array($item)) {
                         continue;
                     }
-                    $id = (string)($item['id'] ?? $item['name'] ?? '');
+                    $id = self::normalizeModelId((string)($item['id'] ?? $item['name'] ?? ''));
                     if ($id === '') {
                         continue;
                     }
@@ -517,9 +718,10 @@ class LlmClient
         $modelFound = true;
         $modelWarning = null;
         if ($explicitModel !== '' && $modelCount > 0) {
+            $normExplicit = self::normalizeModelId($explicitModel);
             $found = false;
             foreach ($models as $m) {
-                if (($m['id'] ?? '') === $explicitModel) {
+                if (self::normalizeModelId((string)($m['id'] ?? '')) === $normExplicit) {
                     $found = true;
                     break;
                 }
@@ -531,8 +733,9 @@ class LlmClient
         }
 
         $visionReady = false;
+        $normResolved = self::normalizeModelId($resolvedModel);
         foreach ($models as $m) {
-            if ($m['id'] === $resolvedModel && !empty($m['vision'])) {
+            if (self::normalizeModelId((string)($m['id'] ?? '')) === $normResolved && !empty($m['vision'])) {
                 $visionReady = true;
                 break;
             }
@@ -722,7 +925,15 @@ class LlmClient
         }
 
         // Tier 1 (json_schema) -> Tier 2 (json_object) -> Tier 3 (plain prompt) auto-downgrade
-        $tiers = $responseSchema !== null ? [1, 2, 3] : [3];
+        // Gemini rejects unconstrained `{ type: "object" }` nodes in response_schema with HTTP 400;
+        // bypass Tier 1 straight to Tier 2 when detected to avoid a wasted round-trip.
+        if ($responseSchema === null) {
+            $tiers = [3];
+        } elseif ($ep['provider'] === 'gemini' && self::schemaHasUnconstrainedObject($responseSchema)) {
+            $tiers = [2, 3];
+        } else {
+            $tiers = [1, 2, 3];
+        }
         $lastErr = null;
 
         foreach ($tiers as $tier) {
@@ -747,17 +958,24 @@ class LlmClient
             try {
                 $accText = '';
                 $usage = null;
+                $streamError = null;
                 self::streamCurlSse(
                     $url,
                     $headers,
                     $payload,
-                    function (string $dataLine) use ($emitSse, &$accText, &$usage): void {
+                    function (string $dataLine) use ($emitSse, &$accText, &$usage, &$streamError) {
                         if ($dataLine === '[DONE]') {
-                            return;
+                            return true;
                         }
                         $chunk = json_decode($dataLine, true);
                         if (!is_array($chunk)) {
-                            return;
+                            return true;
+                        }
+                        if (!empty($chunk['error'])) {
+                            $errCode = is_array($chunk['error']) ? (int)($chunk['error']['code'] ?? 502) : 502;
+                            $httpStatus = ($errCode >= 400 && $errCode < 600) ? $errCode : 502;
+                            $streamError = self::mapHttpError($httpStatus, $dataLine, []);
+                            return false;
                         }
                         $delta = $chunk['choices'][0]['delta']['content'] ?? null;
                         if (is_string($delta) && $delta !== '') {
@@ -767,11 +985,18 @@ class LlmClient
                         if (!empty($chunk['usage']) && is_array($chunk['usage'])) {
                             $usage = $chunk['usage'];
                         }
+                        return true;
                     },
-                    function (string $rawBody) use ($emitSse, &$accText, &$usage): void {
+                    function (string $rawBody) use ($emitSse, &$accText, &$usage, &$streamError): void {
                         // Buffered non-SSE JSON fallback
                         $decoded = json_decode($rawBody, true);
                         if (is_array($decoded)) {
+                            if (!empty($decoded['error'])) {
+                                $errCode = is_array($decoded['error']) ? (int)($decoded['error']['code'] ?? 502) : 502;
+                                $httpStatus = ($errCode >= 400 && $errCode < 600) ? $errCode : 502;
+                                $streamError = self::mapHttpError($httpStatus, $rawBody, []);
+                                return;
+                            }
                             $text = (string)($decoded['choices'][0]['message']['content'] ?? '');
                             if ($text !== '') {
                                 $accText = $text;
@@ -783,6 +1008,10 @@ class LlmClient
                         }
                     }
                 );
+
+                if ($streamError !== null) {
+                    throw $streamError;
+                }
 
                 if ($accText !== '') {
                     $parsed = json_decode(self::stripJsonFences($accText), true);
@@ -800,10 +1029,15 @@ class LlmClient
                 // Downgrade structured output tier only on 400/422 schema/format rejections
                 $lowerMsg = strtolower($e->detail);
                 $isFormatReject = ($e->httpStatus === 400 || $e->httpStatus === 422)
+                    && !in_array($e->errorCode, ['AUTH_INVALID', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'VISION_UNSUPPORTED'], true)
                     && (str_contains($lowerMsg, 'response_format')
                         || str_contains($lowerMsg, 'json_schema')
                         || str_contains($lowerMsg, 'json_object')
-                        || str_contains($lowerMsg, 'structured'));
+                        || str_contains($lowerMsg, 'structured')
+                        || str_contains($lowerMsg, 'response_schema')
+                        || str_contains($lowerMsg, 'properties: should be non-empty')
+                        || str_contains($lowerMsg, 'invalid_argument')
+                        || str_contains($lowerMsg, 'additionalproperties'));
                 if ($tier < 3 && $isFormatReject) {
                     continue;
                 }
@@ -828,66 +1062,36 @@ class LlmClient
         self::validateUrl($url);
         $headers = self::buildHeaders($ep, $sessionId);
 
-        // Convert OpenAI-style messages into Anthropic system + messages blocks
-        $systemParts = [];
-        $anthMessages = [];
-        foreach ($messages as $m) {
-            $role = (string)($m['role'] ?? 'user');
-            $content = $m['content'] ?? '';
-            if ($role === 'system') {
-                $systemParts[] = is_string($content) ? $content : json_encode($content);
-                continue;
-            }
-            $blocks = [];
-            if (is_array($content)) {
-                foreach ($content as $part) {
-                    if (!is_array($part)) {
-                        continue;
-                    }
-                    if (($part['type'] ?? '') === 'text') {
-                        $blocks[] = ['type' => 'text', 'text' => (string)($part['text'] ?? '')];
-                    } elseif (($part['type'] ?? '') === 'image_url') {
-                        $dataUrl = (string)($part['image_url']['url'] ?? '');
-                        if (preg_match('#^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$#s', $dataUrl, $matches)) {
-                            $blocks[] = [
-                                'type' => 'image',
-                                'source' => [
-                                    'type' => 'base64',
-                                    'media_type' => $matches[1],
-                                    'data' => $matches[2],
-                                ],
-                            ];
-                        }
-                    }
-                }
-            } else {
-                $blocks[] = ['type' => 'text', 'text' => (string)$content];
-            }
-            $anthMessages[] = [
-                'role' => $role === 'assistant' ? 'assistant' : 'user',
-                'content' => $blocks,
-            ];
-        }
-
+        // Convert and normalize OpenAI-style messages into Anthropic system + strictly alternating messages
+        $normalized = self::normalizeAnthropicMessages($messages);
         $basePayload = [
             'model' => $model,
-            'max_tokens' => 4096,
-            'messages' => $anthMessages,
+            'max_tokens' => 8192,
+            'messages' => $normalized['messages'],
             'stream' => true,
         ];
-        if (count($systemParts) > 0) {
-            $basePayload['system'] = implode("\n\n", $systemParts);
+        if ($normalized['system'] !== '') {
+            $basePayload['system'] = $normalized['system'];
         }
 
-        // Try GA output_config.format (json_schema), then fallback to forced tool call
-        $modes = $responseSchema !== null ? ['output_config', 'forced_tool', 'plain'] : ['plain'];
+        // Try GA output_config.format (normalized json_schema) when schema has no unconstrained objects,
+        // otherwise skip straight to forced_tool to avoid a wasted HTTP 400 round-trip.
+        $normalizedSchema = $responseSchema !== null ? self::normalizeSchemaForAnthropic($responseSchema) : null;
+        if ($responseSchema === null) {
+            $modes = ['plain'];
+        } elseif ($normalizedSchema !== null) {
+            $modes = ['output_config', 'forced_tool', 'plain'];
+        } else {
+            $modes = ['forced_tool', 'plain'];
+        }
+
         foreach ($modes as $mode) {
             $payload = $basePayload;
-            if ($mode === 'output_config' && $responseSchema !== null) {
+            if ($mode === 'output_config' && $normalizedSchema !== null) {
                 $payload['output_config'] = [
                     'format' => [
                         'type' => 'json_schema',
-                        'schema' => $responseSchema,
+                        'schema' => $normalizedSchema,
                     ],
                 ];
             } elseif ($mode === 'forced_tool' && $responseSchema !== null) {
@@ -902,18 +1106,27 @@ class LlmClient
             try {
                 $accText = '';
                 $accToolJson = '';
-                $usage = null;
+                $usage = [];
+                $streamError = null;
                 self::streamCurlSse(
                     $url,
                     $headers,
                     $payload,
-                    function (string $dataLine) use ($emitSse, &$accText, &$accToolJson, &$usage): void {
+                    function (string $dataLine) use ($emitSse, &$accText, &$accToolJson, &$usage, &$streamError) {
                         $evt = json_decode($dataLine, true);
                         if (!is_array($evt)) {
-                            return;
+                            return true;
                         }
                         $type = (string)($evt['type'] ?? '');
-                        if ($type === 'content_block_delta') {
+                        if ($type === 'error') {
+                            $errType = strtolower((string)($evt['error']['type'] ?? ''));
+                            $httpStatus = $errType === 'overloaded_error' ? 529 : ($errType === 'rate_limit_error' ? 429 : 502);
+                            $streamError = self::mapHttpError($httpStatus, $dataLine, []);
+                            return false;
+                        }
+                        if ($type === 'message_start' && !empty($evt['message']['usage']) && is_array($evt['message']['usage'])) {
+                            $usage = array_merge($usage, $evt['message']['usage']);
+                        } elseif ($type === 'content_block_delta') {
                             $delta = $evt['delta'] ?? [];
                             if (($delta['type'] ?? '') === 'text_delta' && isset($delta['text'])) {
                                 $accText .= (string)$delta['text'];
@@ -922,13 +1135,26 @@ class LlmClient
                                 $accToolJson .= (string)$delta['partial_json'];
                                 $emitSse('delta', ['text' => (string)$delta['partial_json']]);
                             }
-                        } elseif ($type === 'message_delta' && !empty($evt['usage'])) {
-                            $usage = $evt['usage'];
+                        } elseif ($type === 'message_delta' && !empty($evt['usage']) && is_array($evt['usage'])) {
+                            $usage = array_merge($usage, $evt['usage']);
                         }
+                        return true;
                     },
-                    function (string $rawBody) use ($emitSse, &$accText, &$accToolJson): void {
+                    function (string $rawBody) use ($emitSse, &$accText, &$accToolJson, &$usage, &$streamError): void {
                         $decoded = json_decode($rawBody, true);
-                        if (!is_array($decoded) || !is_array($decoded['content'] ?? null)) {
+                        if (!is_array($decoded)) {
+                            return;
+                        }
+                        if (($decoded['type'] ?? '') === 'error' || !empty($decoded['error'])) {
+                            $errType = strtolower((string)($decoded['error']['type'] ?? ''));
+                            $httpStatus = $errType === 'overloaded_error' ? 529 : 502;
+                            $streamError = self::mapHttpError($httpStatus, $rawBody, []);
+                            return;
+                        }
+                        if (!empty($decoded['usage']) && is_array($decoded['usage'])) {
+                            $usage = array_merge($usage, $decoded['usage']);
+                        }
+                        if (!is_array($decoded['content'] ?? null)) {
                             return;
                         }
                         foreach ($decoded['content'] as $blk) {
@@ -944,6 +1170,10 @@ class LlmClient
                     }
                 );
 
+                if ($streamError !== null) {
+                    throw $streamError;
+                }
+
                 $jsonCandidate = $accToolJson !== '' ? $accToolJson : $accText;
                 if ($jsonCandidate !== '') {
                     $parsed = json_decode(self::stripJsonFences($jsonCandidate), true);
@@ -951,7 +1181,10 @@ class LlmClient
                         $emitSse('json', ['data' => $parsed]);
                     }
                 }
-                if ($usage !== null) {
+                if (count($usage) > 0) {
+                    if (isset($usage['input_tokens'], $usage['output_tokens']) && !isset($usage['total_tokens'])) {
+                        $usage['total_tokens'] = (int)$usage['input_tokens'] + (int)$usage['output_tokens'];
+                    }
                     $emitSse('usage', $usage);
                 }
                 $emitSse('done', ['model' => $model, 'provider' => 'anthropic', 'mode' => $mode]);
@@ -959,7 +1192,7 @@ class LlmClient
             } catch (LlmClientException $e) {
                 if (
                     $mode !== 'plain'
-                    && !in_array($e->errorCode, ['VISION_UNSUPPORTED', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED'], true)
+                    && !in_array($e->errorCode, ['AUTH_INVALID', 'VISION_UNSUPPORTED', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED'], true)
                     && ($e->httpStatus === 400 || $e->httpStatus === 422)
                 ) {
                     continue;
@@ -1066,6 +1299,7 @@ class LlmClient
         $lineBuf = '';
         $nonSseBuf = '';
         $lastFlushAt = time();
+        $abortedByCallback = false;
 
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -1108,7 +1342,7 @@ class LlmClient
                 }
                 return $len;
             },
-            CURLOPT_WRITEFUNCTION => function ($ch, $chunk) use (&$httpStatus, &$isSse, &$lineBuf, &$nonSseBuf, &$lastFlushAt, $onDataLine): int {
+            CURLOPT_WRITEFUNCTION => function ($ch, $chunk) use (&$httpStatus, &$isSse, &$lineBuf, &$nonSseBuf, &$lastFlushAt, &$abortedByCallback, $onDataLine): int {
                 if (connection_aborted()) {
                     return 0; // triggers CURLE_WRITE_ERROR and closes upstream socket
                 }
@@ -1136,7 +1370,10 @@ class LlmClient
                     }
                     if (str_starts_with($line, 'data:')) {
                         $data = ltrim(substr($line, 5));
-                        $onDataLine($data);
+                        if ($onDataLine($data) === false) {
+                            $abortedByCallback = true;
+                            return 0;
+                        }
                     }
                 }
                 return strlen($chunk);
@@ -1149,7 +1386,7 @@ class LlmClient
         $finalCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
-        if (connection_aborted()) {
+        if (connection_aborted() || $abortedByCallback) {
             return;
         }
         if ($curlErrno !== 0) {
@@ -1177,12 +1414,16 @@ class LlmClient
         return new LlmClientException('NETWORK_UNREACHABLE', "Could not reach AI provider: {$err}", 502, null, $err);
     }
 
-    private static function mapHttpError(int $status, string $rawBody, array $headers): LlmClientException
+    public static function mapHttpError(int $status, string $rawBody, array $headers): LlmClientException
     {
         $detail = '';
         $errType = '';
         $errCode = '';
         $decoded = json_decode($rawBody, true);
+        // Unwrap Gemini array-wrapped error payloads: [{"error": {...}}]
+        if (is_array($decoded) && array_is_list($decoded) && isset($decoded[0]) && is_array($decoded[0])) {
+            $decoded = $decoded[0];
+        }
         if (is_array($decoded)) {
             $err = $decoded['error'] ?? null;
             if (is_array($err)) {
@@ -1192,8 +1433,18 @@ class LlmClient
                 if (!empty($err['type'])) {
                     $errType = trim((string)$err['type']);
                 }
+                if (!empty($err['status']) && is_string($err['status'])) {
+                    $errType = trim($errType . ' ' . $err['status']);
+                }
                 if (!empty($err['code'])) {
                     $errCode = trim((string)$err['code']);
+                }
+                if (is_array($err['details'] ?? null)) {
+                    foreach ($err['details'] as $detItem) {
+                        if (is_array($detItem) && !empty($detItem['reason'])) {
+                            $errCode = trim($errCode . ' ' . (string)$detItem['reason']);
+                        }
+                    }
                 }
             } elseif (is_string($err)) {
                 $detail = trim($err);
@@ -1228,8 +1479,14 @@ class LlmClient
             $retryAfter = max(1, min(300, (int)$headers['retry-after']));
         }
 
-        if ($status === 401 || $status === 403) {
-            return new LlmClientException('AUTH_INVALID', 'API key was rejected by the provider.', $status, null, $detail);
+        if (
+            $status === 401
+            || $status === 403
+            || str_contains($lower, 'api_key_invalid')
+            || str_contains($lower, 'api key not valid')
+            || str_contains($lower, 'invalid api key')
+        ) {
+            return new LlmClientException('AUTH_INVALID', 'API key was rejected by the provider.', $status ?: 401, null, $detail);
         }
         if (str_contains($lower, 'freeusagelimiterror')) {
             return new LlmClientException('RATE_LIMITED', 'Provider rate limit or free usage limit reached. Please wait before retrying.', $status ?: 429, $retryAfter ?? 15, $detail);
@@ -1244,8 +1501,8 @@ class LlmClient
         ) {
             return new LlmClientException('QUOTA_EXCEEDED', 'Provider account quota or credits exhausted.', $status ?: 402, null, $detail);
         }
-        if ($status === 429) {
-            return new LlmClientException('RATE_LIMITED', 'Provider rate limit reached. Please wait before retrying.', 429, $retryAfter ?? 15, $detail);
+        if ($status === 429 || $status === 529 || str_contains($lower, 'overloaded_error') || str_contains($lower, 'overloaded')) {
+            return new LlmClientException('RATE_LIMITED', 'Provider rate limit or temporary overload reached. Please wait before retrying.', $status ?: 429, $retryAfter ?? 15, $detail);
         }
         if (
             $status === 404
