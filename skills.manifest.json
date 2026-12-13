@@ -24,6 +24,13 @@
         "handoff"
       ],
       "notes": "Structured bug diagnosis and clean session handoff"
+    },
+    {
+      "source": "Leonxlnx/taste-skill",
+      "skills": [
+        "design-taste-frontend"
+      ],
+      "notes": "Frontend UI design, layout, and visual polish guardrails (taste-skill)"
     }
   ]
 }

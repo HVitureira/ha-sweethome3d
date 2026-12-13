@@ -1,0 +1,75 @@
+/**
+ * Shared neutral dark-slate design token system for HASweetHome3D AI & Settings UI.
+ * Follows Leonxlnx/taste-skill (design-taste-frontend) craft rules:
+ *   - 90%+ neutral slate surfaces (zero violet/indigo wash)
+ *   - Single restrained non-violet blue accent (OKLCH ~255 deg)
+ *   - High-contrast text (7:1+ primary, 4.5:1+ muted)
+ *   - Unified radius, spacing, tabular numerals, tactile press & 2px focus ring
+ */
+
+:root {
+  /* Surfaces */
+  --ai-bg-canvas: #0f1116;
+  --ai-bg-surface: #111318;
+  --ai-bg-panel: #171a21;
+  --ai-bg-elevated: #1e222b;
+  --ai-bg-hover: #252a36;
+  --ai-bg-input: #0e1015;
+
+  /* Hairlines & borders */
+  --ai-border-subtle: #202530;
+  --ai-border: #2b313e;
+  --ai-border-strong: #3a4252;
+
+  /* Typography inks */
+  --ai-ink: #eef2f6;
+  --ai-ink-secondary: #c6cfdc;
+  --ai-ink-muted: #9aa4b4;
+
+  /* Primary accent (restrained non-violet blue, ~255 deg OKLCH) */
+  --ai-accent: #2563eb;
+  --ai-accent-hover: #3b82f6;
+  --ai-accent-ink: #93c5fd;
+  --ai-accent-soft: rgba(37, 99, 235, 0.14);
+  --ai-accent-border: rgba(59, 130, 246, 0.45);
+
+  /* Semantic status */
+  --ai-success: #10b981;
+  --ai-success-hover: #059669;
+  --ai-success-bg: rgba(16, 185, 129, 0.12);
+  --ai-success-border: rgba(16, 185, 129, 0.36);
+  --ai-success-ink: #6ee7b7;
+
+  --ai-warn: #f59e0b;
+  --ai-warn-bg: rgba(245, 158, 11, 0.12);
+  --ai-warn-border: rgba(245, 158, 11, 0.38);
+  --ai-warn-ink: #fcd34d;
+
+  --ai-danger: #f43f5e;
+  --ai-danger-bg: rgba(244, 63, 94, 0.12);
+  --ai-danger-border: rgba(244, 63, 94, 0.4);
+  --ai-danger-ink: #fda4af;
+
+  /* Radius & spacing scale (4 / 8 / 12 / 16 / 24) */
+  --ai-r-sm: 6px;
+  --ai-r-md: 8px;
+  --ai-r-lg: 12px;
+
+  --ai-s-1: 4px;
+  --ai-s-2: 8px;
+  --ai-s-3: 12px;
+  --ai-s-4: 16px;
+  --ai-s-6: 24px;
+
+  /* Typography */
+  --ai-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ai-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  /* Elevation */
+  --ai-shadow-menu: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --ai-shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.62);
+}
+
+.ai-tabular {
+  font-variant-numeric: tabular-nums;
+}

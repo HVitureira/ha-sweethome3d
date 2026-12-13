@@ -18,8 +18,10 @@ On top of the upstream editor, this add-on adds a **smart-home device catalog** 
 
 - Full SweetHome3D JS floor plan editor (walls, rooms, furniture, 3D preview)
 - Smart-home device catalog (`ha_*` IoT pieces) with HA entity-ID binding per device
+- **AI Authoring Assistant** — generate or iteratively edit floor plans via text, voice, floor-plan sketches, or room photos, with 2D SVG blueprint previews, atomic `Ctrl+Z` undo, pre-apply snapshots, and deterministic HA device linking
+- Zero-API-key **Quick Auto-Layout from HA Areas** and optional native **Home Assistant `ai_task`** integration
 - OBJ + MTL geometry and device metadata JSON export for the Unity digital-twin visualizer
-- Embedded ingress sidebar entry — no host port published
+- Embedded ingress sidebar entry — `:8099` is never published to the host
 - Save and load your home designs
 - PHP backend for file operations
 - Supports all Home Assistant architectures (amd64, aarch64, armv7, armhf, i386)
@@ -96,6 +98,55 @@ This controls WebSocket protocol selection:
 - Disabled: `ws://`
 
 **Default:** `true`
+
+### Option: `llm_provider`
+
+Selects the AI provider for the in-app authoring assistant (`none`, `home_assistant`, `openrouter`, `openai`, `anthropic`, `gemini`, `opencode`, `opencode_go`, `ollama`, or `openai_compatible`).
+
+**Default:** `"none"`
+
+### Option: `llm_api_key`
+
+API key for your chosen cloud AI provider. Not required for `home_assistant` (`ai_task`) or local `ollama`. Read directly from `/data/options.json` by PHP and never copied to `/var/www/html/` or exposed to the browser.
+
+**Default:** `""`
+
+### Option: `llm_model`
+
+Optional model identifier override. Leave empty for **Automatic (recommended)** so the provider's smart default (`openrouter/auto`, preset default, first `ai_task.*` entity, or first installed Ollama model) is used.
+
+**Default:** `""`
+
+### Option: `llm_base_url`
+
+Optional base URL for local `ollama` (for example `http://192.168.1.50:11434`) or a custom `openai_compatible` server. Outbound requests are protected by an SSRF guard that blocks Home Assistant Supervisor and cloud metadata addresses.
+
+**Default:** `""`
+
+## AI Authoring Assistant
+
+Click **✨ AI Assistant** in the top tab bar on the Floor Plan tab to launch the **4-Step Onboarding Wizard** (on empty plans) or the collapsible **AI Co-Editing Drawer** (on existing plans).
+
+### Quick Start & Provider Choices
+
+1. **Zero-Key Quick Auto-Layout (No AI required):** Uses your Home Assistant Areas and Devices to deterministically build a multi-room wall-joined layout with smart devices already placed and bound.
+2. **Home Assistant Native AI (`home_assistant`):** Uses your existing Home Assistant `ai_task.*` entity over the local Supervisor WebSocket — zero extra API keys needed. Auto-detected in the Wizard when an `ai_task.*` entity exists.
+3. **Bring Your Own Key (BYOK):** Supports **OpenRouter**, **OpenAI**, **Anthropic (Claude)**, **Google Gemini**, **OpenCode Zen**, **OpenCode Go (Subscription)**, **Local Ollama**, and any **OpenAI-Compatible** server.
+
+### Add-on Configuration vs. In-App Settings
+
+You can configure your AI provider and API key in **either** place:
+
+- **Home Assistant → Add-ons → HASweetHome3D → Configuration:** Declarative baseline (`llm_provider`, `llm_api_key`, `llm_model`, `llm_base_url`).
+- **In-App Settings tab:** Encrypted AES-256-GCM override stored in `/data/llm/` (`chmod 0700`). Saving model or privacy preferences in-app preserves your Add-on Configuration API key automatically, displays an active-source badge, and offers a 1-click **Revert to Add-on Config** button.
+
+The **Model (Automatic by default)** field opens a noise-filtered searchable combobox (stripping `whisper`, `tts`, `embedding`, `dall-e`, `moderation`, `realtime`) while still allowing any custom model ID.
+
+### Multimodal Floor-Plan Import, Co-Editing, Undo & Privacy
+
+- **Floor Plan / Sketch & Room Photo Import:** Uploaded images are automatically downscaled client-side (`≤1536 px` JPEG) and processed via a 2-stage vision pipeline (Stage 1 extracts clean wall/room/opening geometry with an optional 1-dimension scale anchor; Stage 2 deterministically places and binds your HA smart devices).
+- **Iterative Co-Editing & Safe Apply:** Every AI edit previews granular diff chips (`+`/`~`/`-`) and a 2D SVG blueprint before mutating the live SweetHome3D canvas inside a single atomic `CompoundEdit` (**one `Ctrl+Z` reverts the entire turn**) plus rolling pre-apply `.sh3x` snapshots in `/data/homes/.snapshots/`.
+- **Offline & Privacy Mode:** Enable *"Anonymize personal room names & entity IDs before sending to cloud providers"* under **Settings → Advanced**, or run 100% locally with Ollama or Quick Auto-Layout.
 
 ## Usage
 

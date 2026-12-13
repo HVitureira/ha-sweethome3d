@@ -11,5 +11,6 @@ alwaysApply: false
 - Never hide `#home-pane` with `display: none` (breaks SH3D splitters); use `visibility: hidden; position: absolute; pointer-events: none` and dispatch `resize` on show.
 - Keep `UnityView.vue` permanently mounted via `v-show` in `App.vue` (never `<KeepAlive>`).
 - Guard dialog MutationObserver with `el.closest('.dialog-template') === null` and inject HA fields via `<Teleport>`.
+- Keep `HomeSpec` / `HomePatch` coordinates strictly in **meters** (`m * 100` only in `sh3dCompiler.ts`) and enforce bottom-origin ceiling headroom (`elevation + height <= wallHeight`; `ha_light_bulb` at `2.25 m`, `ha_light_ceiling` at `2.40 m`) plus inward wall-normal `angleDeg` (North=0, East=90, South=180, West=270).
 - Keep `settingsStore.toUnityConfig()` flat to match C# `ConfigurationData` in `smart-home-visualizer`.
 - Run `npm run type-check` (`vue-tsc --noEmit`) after edits. Read `docs/ai/vue-overlay.md` for details.

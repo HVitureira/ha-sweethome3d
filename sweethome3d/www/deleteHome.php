@@ -1,4 +1,4 @@
-<?php 
+<?php
   /*
    * deleteHome.php 21 sept 2023
    *
@@ -18,23 +18,36 @@
    * along with this program; if not, write to the Free Software
    * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
    */
-   
+
+  require_once __DIR__ . '/lib/PathGuard.php';
+
   // Deletes the home matching the parameter "home" and its sidecar files
-  $dataDir = is_dir('/data/homes') ? '/data/homes' : 'data';
-  $homeId = $_GET['home'];
-
-  $homeFile = $dataDir."/".$homeId.".sh3x";
-  if (file_exists($homeFile)) {
-    unlink($homeFile);
+  $homeId = $_GET['home'] ?? '';
+  if (!is_string($homeId) || $homeId === '') {
+    http_response_code(400);
+    echo "Missing home parameter";
+    exit;
   }
 
-  $devicesFile = $dataDir."/".$homeId."_devices.json";
-  if (file_exists($devicesFile)) {
-    unlink($devicesFile);
+  try {
+    $suffixes = ['.sh3x', '_devices.json', '_geometry.zip', '.homespec.json'];
+    $targets = [];
+    foreach ($suffixes as $suffix) {
+      $targets[] = path_guard_resolve_home_file($homeId, $suffix, false);
+    }
+  } catch (PathGuardException $e) {
+    http_response_code(400);
+    echo $e->getMessage();
+    exit;
+  } catch (RuntimeException $e) {
+    http_response_code(500);
+    echo $e->getMessage();
+    exit;
   }
 
-  $geometryFile = $dataDir."/".$homeId."_geometry.zip";
-  if (file_exists($geometryFile)) {
-    unlink($geometryFile);
+  foreach ($targets as $file) {
+    if (is_file($file)) {
+      @unlink($file);
+    }
   }
 ?>

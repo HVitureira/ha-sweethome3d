@@ -13,6 +13,9 @@
   <FurnitureDialogEnhancer />
 
   <ExportButtons v-if="route.path === '/'" />
+
+  <AiOnboardingWizard v-if="route.path === '/'" />
+  <AiCoEditorDrawer v-if="route.path === '/'" />
 </template>
 
 <script setup lang="ts">
@@ -22,6 +25,8 @@ import TabBar from './components/layout/TabBar.vue'
 import UnityView from './views/UnityView.vue'
 import FurnitureDialogEnhancer from './components/dialogs/FurnitureDialogEnhancer.vue'
 import ExportButtons from './components/ExportButtons.vue'
+import AiOnboardingWizard from './components/ai/AiOnboardingWizard.vue'
+import AiCoEditorDrawer from './components/ai/AiCoEditorDrawer.vue'
 const route = useRoute()
 
 // Toggle SweetHome3D pane visibility based on active tab.
@@ -58,5 +63,12 @@ watch(
   height: 0;
   pointer-events: none;
   z-index: 1000;
+}
+
+/* Neutralize sweethome3djs.css's universal `* { color: #404040; }` inside Vue UI roots
+   (zero specificity via :where(), loaded after sweethome3djs.css, so every component
+   class color still wins while children inherit properly). */
+:where(#vue-app, .wiz-backdrop, .ai-drawer, .ha-confirm-backdrop) * {
+  color: inherit;
 }
 </style>

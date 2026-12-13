@@ -8,6 +8,9 @@
         <strong>Home Assistant &rarr; Add-ons &rarr; SweetHome3D &rarr; Configuration</strong>.
       </div>
 
+      <!-- AI Authoring Assistant -->
+      <AiSettingsSection />
+
       <!-- Visualization -->
       <section class="settings-section">
         <h3 class="section-title">Visualization</h3>
@@ -53,7 +56,7 @@
 
       <!-- Connection Tuning -->
       <section class="settings-section">
-        <h3 class="section-title">Connection Tuning</h3>
+        <h3 class="section-title">Connection tuning</h3>
         <div class="field-row">
           <label class="field">
             <span class="field-label">Reconnect Delay (s)</span>
@@ -75,10 +78,10 @@
 
       <!-- Actions -->
       <div class="settings-actions">
-        <button class="btn btn--primary" @click="save">Save Settings</button>
-        <button class="btn btn--secondary" @click="resetToDefaults">Reset to Defaults</button>
+        <button class="btn btn--primary" @click="save">Save settings</button>
+        <button class="btn btn--secondary" @click="resetToDefaults">Reset to defaults</button>
         <Transition name="fade">
-          <span v-if="saved" class="save-feedback">&#10003; Saved</span>
+          <span v-if="saved" class="save-feedback">Saved</span>
         </Transition>
       </div>
     </div>
@@ -88,6 +91,7 @@
 <script setup lang="ts">
 import { ref, reactive, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settingsStore'
+import AiSettingsSection from '@/components/ai/AiSettingsSection.vue'
 
 const store = useSettingsStore()
 const saved = ref(false)
@@ -144,47 +148,49 @@ function resetToDefaults() {
   left: 0;
   right: 0;
   bottom: 0;
-  background: #1a1a2e;
+  background: var(--ai-bg-surface);
   overflow-y: auto;
   pointer-events: all;
   z-index: 1500;
 }
 
 .settings-panel {
-  max-width: 680px;
+  max-width: 760px;
   margin: 0 auto;
   padding: 28px 20px 64px;
-  color: #d0d0e8;
-  font-family: system-ui, sans-serif;
+  color: var(--ai-ink-secondary);
+  font-family: var(--ai-font-sans);
 }
 
 .settings-title {
-  color: #7c9fff;
+  color: var(--ai-ink);
   font-size: 20px;
   font-weight: 600;
-  margin: 0 0 16px;
+  letter-spacing: -0.02em;
+  margin: 0 0 14px;
 }
 
 .addon-config-note {
-  background: #1e2a40;
-  border: 1px solid #2a3a5c;
-  border-radius: 6px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-md);
   padding: 12px 16px;
-  font-size: 12px;
-  color: #8090b8;
+  font-size: 13px;
+  color: var(--ai-ink-muted);
   line-height: 1.5;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .addon-config-note strong {
-  color: #9cb0d8;
+  color: var(--ai-ink);
+  font-weight: 500;
 }
 
 .settings-section {
-  background: #23233a;
-  border: 1px solid #3a3a5c;
-  border-radius: 8px;
-  padding: 18px 20px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-lg);
+  padding: 20px;
   margin-bottom: 16px;
   display: flex;
   flex-direction: column;
@@ -192,18 +198,17 @@ function resetToDefaults() {
 }
 
 .section-title {
-  color: #8090b8;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  color: var(--ai-ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   margin: 0 0 4px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .field-row {
@@ -214,32 +219,36 @@ function resetToDefaults() {
 
 .field-row .field {
   flex: 1;
-  min-width: 140px;
+  min-width: 150px;
 }
 
 .field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #9090b8;
-  letter-spacing: 0.02em;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ai-ink-secondary);
 }
 
 .field-input {
-  background: #12122a;
-  border: 1px solid #3a3a5c;
-  border-radius: 4px;
-  color: #e0e0ff;
-  padding: 7px 10px;
+  background: var(--ai-bg-input);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-sm);
+  color: var(--ai-ink);
+  padding: 8px 11px;
   font-size: 13px;
-  font-family: 'Menlo', 'Consolas', monospace;
-  transition: border-color 0.15s;
+  font-family: var(--ai-font-mono);
+  transition: border-color 0.14s ease;
   box-sizing: border-box;
   width: 100%;
 }
 
 .field-input:focus {
   outline: none;
-  border-color: #7c9fff;
+  border-color: var(--ai-accent-hover);
+}
+
+.field-input:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 1px;
 }
 
 .checkbox-field {
@@ -247,12 +256,12 @@ function resetToDefaults() {
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #b0b8d0;
+  color: var(--ai-ink-secondary);
   cursor: pointer;
 }
 
 .checkbox-field input[type="checkbox"] {
-  accent-color: #7c9fff;
+  accent-color: var(--ai-accent);
   width: 15px;
   height: 15px;
   cursor: pointer;
@@ -262,40 +271,53 @@ function resetToDefaults() {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 24px;
+  margin-top: 20px;
 }
 
 .btn {
-  padding: 9px 22px;
-  border-radius: 5px;
+  padding: 8px 18px;
+  border-radius: var(--ai-r-sm);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  border: none;
-  transition: background 0.15s;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, transform 0.08s ease;
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 2px;
 }
 
 .btn--primary {
-  background: #3a5fff;
-  color: white;
+  background: var(--ai-accent);
+  color: #ffffff;
 }
 
-.btn--primary:hover { background: #5070ff; }
+.btn--primary:hover {
+  background: var(--ai-accent-hover);
+}
 
 .btn--secondary {
-  background: transparent;
-  color: #9090b8;
-  border: 1px solid #3a3a5c;
+  background: var(--ai-bg-elevated);
+  color: var(--ai-ink);
+  border-color: var(--ai-border-strong);
 }
 
-.btn--secondary:hover { background: #23233a; }
+.btn--secondary:hover {
+  background: var(--ai-bg-hover);
+}
 
 .save-feedback {
   font-size: 13px;
-  color: #4caf90;
-  font-weight: 500;
+  color: var(--ai-success-ink);
+  font-weight: 600;
 }
 
-.fade-enter-active, .fade-leave-active { transition: opacity 0.4s; }
+.fade-enter-active, .fade-leave-active { transition: opacity 0.35s; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>

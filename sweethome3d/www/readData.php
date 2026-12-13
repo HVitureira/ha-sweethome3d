@@ -1,6 +1,6 @@
-<?php 
+<?php
   /*
-   * readData.php 
+   * readData.php
    *
    * Sweet Home 3D, Copyright (c) 2024 Space Mushrooms <info@sweethome3d.com>
    *
@@ -18,20 +18,30 @@
    * along with this program; if not, write to the Free Software
    * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
    */
-   
+
+  require_once __DIR__ . '/lib/PathGuard.php';
+
   // Reads data from the file name in "path" parameter
-  $dataDir = is_dir('/data/homes') ? '/data/homes' : 'data';
   $path = $_GET['path'] ?? '';
-  
-  if (empty($path)) {
+  if (!is_string($path) || $path === '') {
     http_response_code(400);
     echo "Missing path parameter";
     exit;
   }
-  
-  $dataFile = $dataDir."/".$path;
-  
-  if (!file_exists($dataFile)) {
+
+  try {
+    $dataFile = path_guard_resolve_public($path, false);
+  } catch (PathGuardException $e) {
+    http_response_code(400);
+    echo $e->getMessage();
+    exit;
+  } catch (RuntimeException $e) {
+    http_response_code(500);
+    echo $e->getMessage();
+    exit;
+  }
+
+  if (!file_exists($dataFile) || is_dir($dataFile)) {
     // Return default empty object for userPreferences.json
     if ($path === 'userPreferences.json') {
       header('Content-Type: application/json');
@@ -57,12 +67,12 @@
     }
     exit;
   }
-  
+
   // Set appropriate content type
   if (pathinfo($dataFile, PATHINFO_EXTENSION) === 'json') {
     header('Content-Type: application/json');
   }
-  
+
   // Output file contents
   readfile($dataFile);
 ?>

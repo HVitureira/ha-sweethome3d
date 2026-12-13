@@ -19,63 +19,29 @@
    * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
    */
 
-  // Saves the posted data in the file name in "path" parameter
-  $dataDir = is_dir('/data/homes') ? '/data/homes' : 'data';
-  if (!is_dir($dataDir) && !mkdir($dataDir, 0755, true)) {
-    http_response_code(500);
-    echo "Failed to create data directory";
-    exit;
-  }
+  require_once __DIR__ . '/lib/PathGuard.php';
 
+  // Saves the posted data in the file name in "path" parameter
   $rawPath = $_GET['path'] ?? '';
-  if (!is_string($rawPath) || $rawPath === '' || str_contains($rawPath, "\0")) {
+  if (!is_string($rawPath) || $rawPath === '') {
     http_response_code(400);
     echo "Missing or invalid path parameter";
     exit;
   }
 
-  // Normalize separators and reject absolute paths or parent-directory traversal
-  $normalizedPath = str_replace('\\', '/', $rawPath);
-  if (str_starts_with($normalizedPath, '/')) {
+  try {
+    $dataFile = path_guard_resolve_public($rawPath, true);
+  } catch (PathGuardException $e) {
     http_response_code(400);
-    echo "Invalid path parameter";
+    echo $e->getMessage();
     exit;
-  }
-
-  $segments = explode('/', $normalizedPath);
-  foreach ($segments as $segment) {
-    if ($segment === '' || $segment === '.' || $segment === '..') {
-      http_response_code(400);
-      echo "Invalid path segment";
-      exit;
-    }
-  }
-
-  $realDataDir = realpath($dataDir);
-  if ($realDataDir === false) {
+  } catch (RuntimeException $e) {
     http_response_code(500);
-    echo "Data directory unavailable";
+    echo $e->getMessage();
     exit;
   }
 
-  $dataFile = $realDataDir . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $segments);
-  $parentDir = dirname($dataFile);
-
-  if (!is_dir($parentDir) && !mkdir($parentDir, 0755, true)) {
-    http_response_code(500);
-    echo "Failed to create target directory";
-    exit;
-  }
-
-  $realParentDir = realpath($parentDir);
-  if (
-    $realParentDir === false ||
-    ($realParentDir !== $realDataDir && !str_starts_with($realParentDir, $realDataDir . DIRECTORY_SEPARATOR))
-  ) {
-    http_response_code(400);
-    echo "Path escapes data directory";
-    exit;
-  }
+  $realParentDir = dirname($dataFile);
 
   $in = fopen("php://input", "rb");
   if ($in === false) {
