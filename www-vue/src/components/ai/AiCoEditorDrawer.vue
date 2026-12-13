@@ -32,6 +32,7 @@ import { suggestSiblingMotionEntities } from '@/utils/deviceDetection'
 import AiErrorBanner from './AiErrorBanner.vue'
 import AiProgressStepper from './AiProgressStepper.vue'
 import BlueprintPreview from './BlueprintPreview.vue'
+import ProviderIcon from './ProviderIcon.vue'
 
 const router = useRouter()
 const aiStore = useAiStore()
@@ -353,7 +354,7 @@ async function applyPendingPatch() {
     lastTurn.applied = true
   }
   pendingPatch.value = null
-  showExportNotification(`✅ ${res.message} (Ctrl+Z to undo)`, 'success')
+  showExportNotification(`${res.message} (Ctrl+Z to undo)`, 'success')
 }
 
 async function runZeroLlmAutoLinkHa() {
@@ -371,13 +372,13 @@ async function runZeroLlmAutoLinkHa() {
 
   const currentSpec = extractHomeSpecFromLiveHome(home)
   if (currentSpec.rooms.length === 0) {
-    showExportNotification('⚠️ Draw or generate at least one room first so HA devices can be placed inside rooms.', 'warning')
+    showExportNotification('Draw or generate at least one room first so HA devices can be placed inside rooms.', 'warning')
     return
   }
 
   const newItems = autoPlaceHaDevicesIntoSpec(currentSpec, topo)
   if (newItems.length === 0) {
-    showExportNotification('✓ All matching Home Assistant devices are already linked in this floor plan.', 'info')
+    showExportNotification('All matching Home Assistant devices are already linked in this floor plan.', 'info')
     return
   }
 
@@ -391,7 +392,7 @@ async function runZeroLlmAutoLinkHa() {
 function handleUndo() {
   const entry = aiStore.undoLastApply()
   if (entry) {
-    showExportNotification(`↩ Reverted: ${entry.label}`, 'info')
+    showExportNotification(`Reverted: ${entry.label}`, 'info')
   }
 }
 
@@ -403,7 +404,7 @@ async function handleRestoreSnapshot(name: string) {
   try {
     const ok = await restoreHomeSnapshot(normalizeHomeName(rawName), name)
     if (ok) {
-      showExportNotification(`✅ Restored snapshot ${name}. Re-open the home from File → Open to reload it.`, 'success')
+      showExportNotification(`Restored snapshot ${name}. Re-open the home from File → Open to reload it.`, 'success')
     }
   } finally {
     restoringSnap.value = false
@@ -452,32 +453,41 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
     />
     <header class="drawer-header">
       <div>
-        <strong>✨ AI Co-Editor</strong>
+        <strong class="drawer-title">
+          <ProviderIcon name="spark" :size="15" />
+          <span>AI Co-Editor</span>
+        </strong>
         <span class="drawer-model">{{ aiStore.config?.effectiveModelLabel || 'Configure in Settings' }}</span>
       </div>
       <div class="drawer-header-btns">
         <button
           type="button"
+          class="drawer-icon-btn"
           :title="isDrawerExpanded ? 'Restore standard width' : 'Expand panel width'"
           :aria-label="isDrawerExpanded ? 'Restore standard width' : 'Expand panel width'"
           @click="toggleDrawerWidthPreset"
         >
-          {{ isDrawerExpanded ? '⤡' : '⤢' }}
+          <ProviderIcon :name="isDrawerExpanded ? 'minimize' : 'maximize'" :size="14" />
         </button>
-        <button type="button" title="Open Onboarding Wizard" @click="aiStore.openWizard()">Wizard</button>
-        <button type="button" title="Close Drawer" @click="aiStore.drawerOpen = false">×</button>
+        <button type="button" title="Open onboarding wizard" @click="aiStore.openWizard()">Wizard</button>
+        <button type="button" class="drawer-icon-btn" title="Close drawer" aria-label="Close drawer" @click="aiStore.drawerOpen = false">
+          <ProviderIcon name="close" :size="14" />
+        </button>
       </div>
     </header>
 
     <div class="drawer-tools">
       <button type="button" class="tool-btn" @click="runZeroLlmAutoLinkHa">
-        🔗 Auto-Link My HA Devices
+        <ProviderIcon name="link" :size="13" />
+        Auto-link HA devices
       </button>
       <button type="button" class="tool-btn" :disabled="!aiStore.canUndo" @click="handleUndo">
-        ↩ Undo
+        <ProviderIcon name="undo" :size="13" />
+        Undo
       </button>
-      <button type="button" class="tool-btn" @click="showSnapshots = !showSnapshots">
-        🕒 Snapshots ({{ aiStore.snapshots.length }})
+      <button type="button" class="tool-btn ai-tabular" @click="showSnapshots = !showSnapshots">
+        <ProviderIcon name="history" :size="13" />
+        Snapshots ({{ aiStore.snapshots.length }})
       </button>
     </div>
 
@@ -556,7 +566,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
         </div>
 
         <div class="patch-actions">
-          <button type="button" class="btn-apply" @click="applyPendingPatch">✓ Apply Patch</button>
+          <button type="button" class="btn-apply" @click="applyPendingPatch">
+            <ProviderIcon name="check" :size="14" />
+            Apply patch
+          </button>
           <button type="button" class="btn-discard" @click="pendingPatch = null">Discard</button>
         </div>
       </div>
@@ -612,15 +625,15 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   bottom: 0;
   width: 440px;
   max-width: 92vw;
-  background: #16172a;
-  border-left: 1px solid #353a66;
+  background: var(--ai-bg-surface);
+  border-left: 1px solid var(--ai-border);
   z-index: 1600;
   pointer-events: all;
   display: flex;
   flex-direction: column;
-  color: #dce2ff;
-  font-family: system-ui, sans-serif;
-  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.4);
+  color: var(--ai-ink);
+  font-family: var(--ai-font-sans);
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
 }
 
 .ai-drawer--resizing {
@@ -635,79 +648,110 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   width: 8px;
   cursor: ew-resize;
   z-index: 10;
-  transition: background 0.12s;
+  transition: background 0.12s ease;
 }
 
 .drawer-resize-handle:hover,
 .ai-drawer--resizing .drawer-resize-handle {
-  background: rgba(124, 159, 255, 0.35);
+  background: rgba(59, 130, 246, 0.35);
 }
 
 .drawer-header {
-  padding: 10px 14px;
-  background: #1d1f38;
-  border-bottom: 1px solid #2e3259;
+  padding: 11px 14px;
+  background: var(--ai-bg-panel);
+  border-bottom: 1px solid var(--ai-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
 }
 
+.drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ai-ink);
+}
+
 .drawer-model {
   display: block;
   font-size: 11px;
-  color: #8c98c4;
+  color: var(--ai-ink-muted);
+  margin-top: 2px;
 }
 
 .drawer-header-btns {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
 .drawer-header-btns button {
-  background: #272b4d;
-  border: 1px solid #3f4678;
-  color: #d0d8ff;
-  border-radius: 4px;
-  padding: 4px 8px;
+  background: var(--ai-bg-elevated);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
+  border-radius: var(--ai-r-sm);
+  padding: 5px 9px;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+}
+
+.drawer-header-btns .drawer-icon-btn {
+  padding: 5px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drawer-header-btns button:hover {
+  background: var(--ai-bg-hover);
+  color: var(--ai-ink);
 }
 
 .drawer-tools {
   padding: 8px 10px;
-  border-bottom: 1px solid #272b4c;
+  border-bottom: 1px solid var(--ai-border-subtle);
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
 
 .tool-btn {
-  background: #202442;
-  border: 1px solid #3a4272;
-  color: #c7d4ff;
-  border-radius: 5px;
-  padding: 5px 8px;
-  font-size: 11px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
+  border-radius: var(--ai-r-sm);
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .tool-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.tool-btn:hover:not(:disabled) { background: #2c325a; }
+.tool-btn:hover:not(:disabled) {
+  background: var(--ai-bg-elevated);
+  border-color: var(--ai-border-strong);
+  color: var(--ai-ink);
+}
 
 .snap-panel {
   padding: 8px 12px;
-  background: #121426;
-  border-bottom: 1px solid #292d50;
+  background: var(--ai-bg-canvas);
+  border-bottom: 1px solid var(--ai-border);
   max-height: 130px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
-.snap-empty { font-size: 11px; color: #8590b8; }
+.snap-empty { font-size: 12px; color: var(--ai-ink-muted); }
 
 .snap-row {
   display: flex;
@@ -721,25 +765,31 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: 'Menlo', 'Consolas', monospace;
+  font-family: var(--ai-font-mono);
+  color: var(--ai-ink-secondary);
 }
 
 .snap-row button {
-  background: #2d3e7a;
+  background: var(--ai-accent);
   border: none;
-  color: #fff;
+  color: #ffffff;
   border-radius: 4px;
-  padding: 3px 7px;
+  padding: 3px 8px;
   font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 
+.snap-row button:hover:not(:disabled) {
+  background: var(--ai-accent-hover);
+}
+
 .sel-context {
-  padding: 6px 12px;
-  font-size: 11px;
-  background: #1b2240;
-  border-bottom: 1px solid #2a335c;
-  color: #9bb4f5;
+  padding: 7px 12px;
+  font-size: 12px;
+  background: var(--ai-accent-soft);
+  border-bottom: 1px solid var(--ai-accent-border);
+  color: var(--ai-accent-ink);
 }
 
 .drawer-scroll {
@@ -752,19 +802,19 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .patch-card {
-  background: #1d213d;
-  border: 1px solid #3d4b82;
-  border-radius: 8px;
-  padding: 10px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border-strong);
+  border-radius: var(--ai-r-md);
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .patch-card__title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ai-ink);
 }
 
 .chip-list {
@@ -775,14 +825,28 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
 .diff-chip {
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-weight: 600;
 }
 
-.chip--add { background: #163d2c; color: #6ee7b7; border: 1px solid #246b4c; }
-.chip--mod { background: #3f3116; color: #fcd34d; border: 1px solid #755922; }
-.chip--del { background: #421c28; color: #fda4af; border: 1px solid #7f2f46; }
+.chip--add {
+  background: var(--ai-success-bg);
+  color: var(--ai-success-ink);
+  border: 1px solid var(--ai-success-border);
+}
+
+.chip--mod {
+  background: var(--ai-warn-bg);
+  color: var(--ai-warn-ink);
+  border: 1px solid var(--ai-warn-border);
+}
+
+.chip--del {
+  background: var(--ai-danger-bg);
+  color: var(--ai-danger-ink);
+  border: 1px solid var(--ai-danger-border);
+}
 
 .patch-actions {
   display: flex;
@@ -793,16 +857,14 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding-top: 4px;
-  border-top: 1px solid #2b3460;
+  padding-top: 6px;
+  border-top: 1px solid var(--ai-border-subtle);
 }
 
 .patch-bindings__title {
-  font-size: 11px;
-  font-weight: 700;
-  color: #9cb0df;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ai-ink-secondary);
 }
 
 .patch-binding-row {
@@ -815,94 +877,117 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-size: 11px;
-  color: #e4e9ff;
+  font-size: 12px;
+  color: var(--ai-ink);
 }
 
 .patch-binding-row__type {
-  color: #96a8d6;
-  font-size: 10px;
+  color: var(--ai-ink-muted);
+  font-size: 11px;
 }
 
 .btn-apply {
   flex: 1;
-  background: #2e8b57;
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--ai-success-hover);
+  color: #ffffff;
   border: none;
-  border-radius: 5px;
-  padding: 7px 10px;
-  font-size: 12px;
+  border-radius: var(--ai-r-sm);
+  padding: 8px 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 
+.btn-apply:hover {
+  background: var(--ai-success);
+}
+
 .btn-discard {
-  background: #2b2d4d;
-  color: #bcc5e8;
-  border: 1px solid #444978;
-  border-radius: 5px;
-  padding: 7px 10px;
-  font-size: 12px;
+  background: var(--ai-bg-elevated);
+  color: var(--ai-ink-secondary);
+  border: 1px solid var(--ai-border-strong);
+  border-radius: var(--ai-r-sm);
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
 
+.btn-discard:hover {
+  background: var(--ai-bg-hover);
+  color: var(--ai-ink);
+}
+
 .empty-chat {
-  font-size: 12px;
-  color: #cbd5f0;
+  font-size: 13px;
+  color: var(--ai-ink-muted);
   line-height: 1.5;
 }
 
 .empty-chat ul {
   margin: 6px 0 0;
   padding-left: 16px;
+  color: var(--ai-ink-secondary);
 }
 
 .turn {
-  padding: 8px 10px;
-  border-radius: 7px;
-  font-size: 12px;
+  padding: 9px 11px;
+  border-radius: var(--ai-r-md);
+  font-size: 13px;
   line-height: 1.45;
 }
 
 .turn--user {
-  background: #283666;
-  color: #eef2ff;
+  background: var(--ai-accent-soft);
+  border: 1px solid var(--ai-accent-border);
+  color: var(--ai-ink);
   align-self: flex-end;
   max-width: 90%;
 }
 
 .turn--assistant {
-  background: #20233d;
-  border: 1px solid #30355d;
-  color: #d6ddfa;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
   align-self: flex-start;
   max-width: 95%;
 }
 
 .turn__meta {
   margin-top: 4px;
-  font-size: 10px;
-  color: #8492c2;
+  font-size: 11px;
+  color: var(--ai-ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .drawer-input {
-  padding: 10px;
-  border-top: 1px solid #2c3056;
-  background: #1a1c33;
+  padding: 10px 12px;
+  border-top: 1px solid var(--ai-border);
+  background: var(--ai-bg-panel);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .drawer-input textarea {
-  background: #101225;
-  border: 1px solid #373d6a;
-  border-radius: 6px;
-  color: #e6ebff;
-  padding: 8px;
-  font-size: 12px;
-  font-family: system-ui, sans-serif;
+  background: var(--ai-bg-input);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-sm);
+  color: var(--ai-ink);
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: var(--ai-font-sans);
   resize: none;
+  line-height: 1.45;
+}
+
+.drawer-input textarea:focus {
+  outline: none;
+  border-color: var(--ai-accent-hover);
 }
 
 .drawer-input__row {
@@ -914,21 +999,45 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .btn-clear {
   background: none;
   border: none;
-  color: #8b95be;
-  font-size: 11px;
+  color: var(--ai-ink-muted);
+  font-size: 12px;
   cursor: pointer;
   margin-right: auto;
 }
 
+.btn-clear:hover {
+  color: var(--ai-ink);
+}
+
 .btn-send {
-  background: #3a5fff;
-  color: #fff;
+  background: var(--ai-accent);
+  color: #ffffff;
   border: none;
-  border-radius: 5px;
-  padding: 6px 16px;
-  font-size: 12px;
+  border-radius: var(--ai-r-sm);
+  padding: 7px 16px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.14s ease, transform 0.08s ease;
+}
+
+.btn-send:hover:not(:disabled) {
+  background: var(--ai-accent-hover);
+}
+
+.btn-send:active:not(:disabled),
+.btn-apply:active,
+.btn-discard:active {
+  transform: translateY(1px);
+}
+
+.btn-send:focus-visible,
+.btn-apply:focus-visible,
+.btn-discard:focus-visible,
+.tool-btn:focus-visible,
+.drawer-header-btns button:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 2px;
 }
 
 .btn-send:disabled { opacity: 0.5; cursor: not-allowed; }

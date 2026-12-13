@@ -93,7 +93,7 @@ const renderRooms = computed(() =>
 function deviceColor(catalogId: string): string {
   if (catalogId.startsWith('ha_light_')) return '#f5c542'
   if (catalogId.startsWith('ha_sensor_')) return '#38bdf8'
-  if (catalogId.startsWith('ha_switch_')) return '#a78bfa'
+  if (catalogId.startsWith('ha_switch_')) return '#2dd4bf'
   if (catalogId.startsWith('ha_climate_')) return '#fb7185'
   return '#94a3b8'
 }
@@ -102,7 +102,7 @@ function deviceColor(catalogId: string): string {
 <template>
   <div class="bp-wrap">
     <div class="bp-toolbar">
-      <span class="bp-stats">
+      <span class="bp-stats ai-tabular">
         {{ spec.rooms.length }} room(s) · {{ spec.walls.length }} wall(s) · {{ spec.openings.length }} opening(s) · {{ spec.items.length }} item(s)
       </span>
       <div class="bp-btns">
@@ -225,7 +225,7 @@ function deviceColor(catalogId: string): string {
     <div class="bp-legend">
       <span><i style="background:#f5c542" /> Lights</span>
       <span><i style="background:#38bdf8" /> Sensors</span>
-      <span><i style="background:#a78bfa" /> Switches</span>
+      <span><i style="background:#2dd4bf" /> Switches</span>
       <span><i style="background:#fb7185" /> Climate</span>
       <span><i style="background:#60a5fa" /> Windows</span>
       <span><i style="background:#f59e0b" /> Doors</span>
@@ -235,10 +235,10 @@ function deviceColor(catalogId: string): string {
 
 <style scoped>
 .bp-wrap {
-  border: 1px solid #334155;
-  border-radius: 8px;
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-md);
   overflow: hidden;
-  background: #0f172a;
+  background: var(--ai-bg-canvas);
 }
 
 .bp-toolbar {
@@ -246,14 +246,14 @@ function deviceColor(catalogId: string): string {
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  background: #162038;
-  border-bottom: 1px solid #293652;
-  font-family: system-ui, sans-serif;
+  background: var(--ai-bg-panel);
+  border-bottom: 1px solid var(--ai-border-subtle);
+  font-family: var(--ai-font-sans);
 }
 
 .bp-stats {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--ai-ink-muted);
 }
 
 .bp-btns {
@@ -262,17 +262,22 @@ function deviceColor(catalogId: string): string {
 }
 
 .bp-btns button {
-  background: #24324f;
-  border: 1px solid #3c4f75;
-  color: #e2e8f0;
+  background: var(--ai-bg-elevated);
+  border: 1px solid var(--ai-border-strong);
+  color: var(--ai-ink);
   border-radius: 4px;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .bp-btns button:hover {
-  background: #33466b;
+  background: var(--ai-bg-hover);
+}
+
+.bp-btns button:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 1px;
 }
 
 .bp-canvas {
@@ -294,18 +299,18 @@ function deviceColor(catalogId: string): string {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 6px 10px;
-  background: #131c31;
-  border-top: 1px solid #24304a;
+  padding: 7px 10px;
+  background: var(--ai-bg-surface);
+  border-top: 1px solid var(--ai-border-subtle);
   font-size: 11px;
-  color: #94a3b8;
-  font-family: system-ui, sans-serif;
+  color: var(--ai-ink-muted);
+  font-family: var(--ai-font-sans);
 }
 
 .bp-legend span {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .bp-legend i {

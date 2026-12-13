@@ -29,6 +29,7 @@ import { suggestSiblingMotionEntities } from '@/utils/deviceDetection'
 import AiErrorBanner from './AiErrorBanner.vue'
 import AiProgressStepper from './AiProgressStepper.vue'
 import BlueprintPreview from './BlueprintPreview.vue'
+import ProviderIcon from './ProviderIcon.vue'
 
 const router = useRouter()
 const aiStore = useAiStore()
@@ -518,12 +519,15 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
       >
         <header class="wiz-header">
           <div>
-            <h2>✨ AI Smart-Home Authoring Wizard</h2>
+            <h2 class="wiz-title">
+              <ProviderIcon name="spark" :size="17" />
+              <span>Smart-home authoring wizard</span>
+            </h2>
             <div class="wiz-steps">
-              <span :class="{ active: step === 1, done: step > 1 }">1. HA Topology</span>
-              <span :class="{ active: step === 2, done: step > 2 }">2. Describe / Sketch</span>
-              <span :class="{ active: step === 3, done: step > 3 }">3. Blueprint Preview</span>
-              <span :class="{ active: step === 4 }">4. Apply &amp; 3D Export</span>
+              <span :class="{ active: step === 1, done: step > 1 }">1. HA topology</span>
+              <span :class="{ active: step === 2, done: step > 2 }">2. Describe or sketch</span>
+              <span :class="{ active: step === 3, done: step > 3 }">3. Blueprint preview</span>
+              <span :class="{ active: step === 4 }">4. Apply and export</span>
             </div>
           </div>
           <div class="wiz-header-actions">
@@ -534,9 +538,11 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
               :aria-label="aiStore.wizardMaximized ? 'Restore default size' : 'Maximize window'"
               @click="aiStore.toggleWizardMaximized()"
             >
-              {{ aiStore.wizardMaximized ? '⤡' : '⤢' }}
+              <ProviderIcon :name="aiStore.wizardMaximized ? 'minimize' : 'maximize'" :size="14" />
             </button>
-            <button type="button" class="wiz-close" aria-label="Close" @click="aiStore.closeWizard()">×</button>
+            <button type="button" class="wiz-close" aria-label="Close" @click="aiStore.closeWizard()">
+              <ProviderIcon name="close" :size="17" />
+            </button>
           </div>
         </header>
 
@@ -561,7 +567,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
           <!-- STEP 1: HA Registry Checklist -->
           <div v-if="step === 1" class="wiz-step">
             <div v-if="aiStore.hasHaAiTask && !aiStore.isConfigured" class="ha-ai-callout">
-              <span>🤖 Home Assistant AI Task detected (<code>{{ aiStore.topology?.aiTasks[0]?.entity_id }}</code>) — zero API key needed!</span>
+              <span class="inline-row">
+                <ProviderIcon name="home_assistant" :size="16" />
+                <span>Home Assistant AI Task detected (<code>{{ aiStore.topology?.aiTasks[0]?.entity_id }}</code>) — no API key needed.</span>
+              </span>
               <button type="button" class="btn btn--primary" @click="handleBannerAction('use_ha_ai')">
                 Use Home Assistant AI
               </button>
@@ -601,8 +610,14 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
             </div>
 
             <div class="wiz-footer">
-              <button type="button" class="btn btn--secondary" @click="aiStore.refreshTopology()">↻ Refresh HA</button>
-              <button type="button" class="btn btn--primary" @click="step = 2">Next: Input Mode →</button>
+              <button type="button" class="btn btn--secondary" @click="aiStore.refreshTopology()">
+                <ProviderIcon name="refresh" :size="13" />
+                Refresh HA
+              </button>
+              <button type="button" class="btn btn--primary" @click="step = 2">
+                Choose input mode
+                <ProviderIcon name="arrow-right" :size="14" />
+              </button>
             </div>
           </div>
 
@@ -610,13 +625,16 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
           <div v-else-if="step === 2" class="wiz-step">
             <div class="mode-tabs">
               <button type="button" :class="{ active: inputMode === 'text' }" @click="inputMode = 'text'">
-                ✍ Describe / Voice
+                <ProviderIcon name="pen" :size="14" />
+                Describe or dictate
               </button>
               <button type="button" :class="{ active: inputMode === 'image' }" @click="inputMode = 'image'">
-                📐 Floor Plan / Photo
+                <ProviderIcon name="plan" :size="14" />
+                Floor plan or photo
               </button>
               <button type="button" :class="{ active: inputMode === 'quick' }" @click="inputMode = 'quick'">
-                ⚡ Quick Auto-Layout (No AI)
+                <ProviderIcon name="bolt" :size="14" />
+                Quick Auto-Layout (no AI)
               </button>
             </div>
 
@@ -635,7 +653,8 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
                   class="btn btn--secondary"
                   @click="toggleVoice"
                 >
-                  {{ listening ? '⏹ Stop Dictation' : '🎙 Voice Input' }}
+                  <ProviderIcon :name="listening ? 'stop' : 'mic'" :size="14" />
+                  {{ listening ? 'Stop dictation' : 'Voice input' }}
                 </button>
                 <span class="wiz-hint">
                   Active model: <strong>{{ aiStore.config?.effectiveModelLabel || 'Not configured' }}</strong>
@@ -647,19 +666,20 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
               <div class="img-mode-radios">
                 <label>
                   <input v-model="aiStore.preservedImageMode" type="radio" value="floorplan" />
-                  <span>Floor Plan / Hand Sketch (2-stage geometry + HA devices)</span>
+                  <span>Floor plan or hand sketch (2-stage geometry and HA devices)</span>
                 </label>
                 <label>
                   <input v-model="aiStore.preservedImageMode" type="radio" value="room_photo" />
-                  <span>Room Photo (single-room furnishing; approximate dimensions)</span>
+                  <span>Room photo (single-room furnishing with approximate dimensions)</span>
                 </label>
               </div>
 
               <label class="upload-zone">
                 <input type="file" accept="image/*" @change="onFileSelected" />
                 <span v-if="!aiStore.preservedImage">Click to upload floor plan, hand-drawn sketch, or room photo (auto-resized ≤1536px)</span>
-                <span v-else>
-                  ✓ Image ready ({{ aiStore.preservedImage.width }}×{{ aiStore.preservedImage.height }} ·
+                <span v-else class="inline-row ai-tabular">
+                  <ProviderIcon name="check" :size="14" />
+                  Image ready ({{ aiStore.preservedImage.width }}×{{ aiStore.preservedImage.height }} ·
                   {{ formatBytesCompact(aiStore.preservedImage.originalBytes) }} →
                   {{ formatBytesCompact(aiStore.preservedImage.compressedBytes) }}) — click to replace
                 </span>
@@ -683,20 +703,24 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
             <div v-else class="mode-panel">
               <p class="wiz-desc">
-                Generate a clean, wall-joined multi-room floor plan directly from your selected Home Assistant areas and smart devices —
-                <strong>100% deterministic, instant, and requires zero AI API keys</strong>.
+                Generate a wall-joined multi-room floor plan directly from your selected Home Assistant areas and smart devices —
+                <strong>deterministic, instant, and requires no AI API keys</strong>.
               </p>
             </div>
 
             <div class="wiz-footer">
-              <button type="button" class="btn btn--secondary" @click="step = 1">← Back</button>
+              <button type="button" class="btn btn--secondary" @click="step = 1">
+                <ProviderIcon name="arrow-left" :size="14" />
+                Back
+              </button>
               <button
                 v-if="inputMode === 'quick'"
                 type="button"
                 class="btn btn--primary"
                 @click="runQuickAutoLayout"
               >
-                ⚡ Generate Quick Layout
+                <ProviderIcon name="bolt" :size="14" />
+                Generate quick layout
               </button>
               <button
                 v-else
@@ -705,7 +729,8 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
                 :disabled="aiStore.busy"
                 @click="runAiGeneration"
               >
-                ✨ Generate Blueprint
+                <ProviderIcon name="spark" :size="14" />
+                Generate blueprint
               </button>
             </div>
           </div>
@@ -739,9 +764,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
                       class="ha-refresh-btn"
                       :disabled="liveEntitiesStatus.refreshing"
                       title="Reload live Home Assistant entities"
+                      aria-label="Reload live Home Assistant entities"
                       @click="refreshLiveHaEntities"
                     >
-                      {{ liveEntitiesStatus.refreshing ? '…' : '↻' }}
+                      <ProviderIcon name="refresh" :size="13" />
                     </button>
                   </div>
                 </div>
@@ -768,7 +794,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
                     <!-- Optional linked illuminance entity for combo motion+light (#106) -->
                     <div v-if="getEntityFieldHints(item.catalogId).isMotionLightSensor" class="binding-sub">
-                      <span class="binding-sub__label">☀️ Illuminance</span>
+                      <span class="binding-sub__label">
+                        <ProviderIcon name="sun" :size="12" />
+                        Illuminance
+                      </span>
                       <EntitySelector
                         :model-value="item.illuminanceEntityId ?? ''"
                         placeholder="Optional sensor.* illuminance / lux"
@@ -784,7 +813,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
                     <!-- Optional linked battery entity for motion sensors (#104/#106) -->
                     <div v-if="getEntityFieldHints(item.catalogId).isMotionSensor" class="binding-sub">
-                      <span class="binding-sub__label">🔋 Battery</span>
+                      <span class="binding-sub__label">
+                        <ProviderIcon name="battery" :size="12" />
+                        Battery
+                      </span>
                       <EntitySelector
                         :model-value="item.batteryEntityId ?? ''"
                         placeholder="Optional sensor.* battery %"
@@ -800,7 +832,10 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
                     <!-- Optional controlled light entity for wall switches -->
                     <div v-if="getEntityFieldHints(item.catalogId).isSwitchDevice" class="binding-sub">
-                      <span class="binding-sub__label">🔗 Controls</span>
+                      <span class="binding-sub__label">
+                        <ProviderIcon name="link" :size="12" />
+                        Controls
+                      </span>
                       <EntitySelector
                         :model-value="item.controlsEntityId ?? ''"
                         placeholder="Optional light.* controlled by this switch"
@@ -819,13 +854,17 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
             <label class="replace-opt">
               <input v-model="replaceExisting" type="checkbox" />
-              <span>Replace existing walls/rooms/furniture on canvas (can be reverted with Ctrl+Z)</span>
+              <span>Replace existing walls, rooms, and furniture on canvas (undoable with Ctrl+Z)</span>
             </label>
 
             <div class="wiz-footer">
-              <button type="button" class="btn btn--secondary" @click="step = 2">← Edit Prompt</button>
+              <button type="button" class="btn btn--secondary" @click="step = 2">
+                <ProviderIcon name="arrow-left" :size="14" />
+                Edit prompt
+              </button>
               <button type="button" class="btn btn--primary" @click="applyPreviewToCanvas">
-                ✓ Apply to SweetHome3D Canvas
+                <ProviderIcon name="check" :size="14" />
+                Apply to canvas
               </button>
             </div>
           </div>
@@ -833,23 +872,28 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
           <!-- STEP 4: Applied with Atomic Undo & 3D Visualizer Export CTA -->
           <div v-else-if="step === 4" class="wiz-step">
             <div class="apply-success">
-              <h3>✅ Applied to Floor Plan</h3>
+              <h3 class="inline-row">
+                <ProviderIcon name="check" :size="16" />
+                <span>Applied to floor plan</span>
+              </h3>
               <p>{{ applyMessage }}</p>
               <p class="wiz-hint">
-                Everything was applied as a single undoable batch — press <strong>Ctrl+Z</strong> or click Undo below to revert cleanly.
-                Remember to save your home before opening the 3D Visualizer.
+                Everything was applied as a single undoable batch — press <strong>Ctrl+Z</strong> or click Undo apply below to revert.
+                Save your home before opening the 3D Visualizer.
               </p>
             </div>
 
             <div class="wiz-footer">
               <button type="button" class="btn btn--secondary" :disabled="!aiStore.canUndo" @click="handleUndoApplied">
-                ↩ Undo Apply
+                <ProviderIcon name="undo" :size="14" />
+                Undo apply
               </button>
               <button type="button" class="btn btn--secondary" @click="aiStore.closeWizard()">
-                Continue Editing in 2D
+                Continue editing in 2D
               </button>
               <button type="button" class="btn btn--success" @click="handleSaveAndPreview3D">
-                📦 Save &amp; Preview in 3D Visualizer
+                <ProviderIcon name="cube" :size="14" />
+                Save and preview in 3D
               </button>
             </div>
           </div>
@@ -882,7 +926,7 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .wiz-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 10, 22, 0.72);
+  background: rgba(7, 9, 14, 0.76);
   z-index: 9500;
   display: flex;
   align-items: center;
@@ -895,19 +939,36 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   width: 920px;
   max-width: 96vw;
   max-height: 94vh;
-  background: #17182c;
-  border: 1px solid #3c4270;
-  border-radius: 10px;
-  color: #dde3ff;
-  font-family: system-ui, sans-serif;
+  background: var(--ai-bg-surface);
+  border: 1px solid var(--ai-border-strong);
+  border-radius: var(--ai-r-lg);
+  color: var(--ai-ink);
+  font-family: var(--ai-font-sans);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--ai-shadow-modal);
 }
 
 .wiz-modal--resizing {
   user-select: none;
+}
+
+.inline-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wiz-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ai-ink);
 }
 
 .wiz-header-actions {
@@ -917,14 +978,12 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .wiz-icon-btn {
-  background: #252849;
-  border: 1px solid #3f4678;
-  color: #cdd6ff;
-  border-radius: 5px;
+  background: var(--ai-bg-elevated);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
+  border-radius: var(--ai-r-sm);
   width: 28px;
-  height: 26px;
-  font-size: 14px;
-  line-height: 1;
+  height: 28px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -932,8 +991,8 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .wiz-icon-btn:hover {
-  background: #323763;
-  color: #ffffff;
+  background: var(--ai-bg-hover);
+  color: var(--ai-ink);
 }
 
 .wiz-resize-e {
@@ -961,8 +1020,8 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   width: 16px;
   height: 16px;
   cursor: nwse-resize;
-  background: linear-gradient(135deg, transparent 50%, #5c68a8 50%, #5c68a8 65%, transparent 65%, transparent 78%, #5c68a8 78%);
-  opacity: 0.7;
+  background: linear-gradient(135deg, transparent 50%, var(--ai-border-strong) 50%, var(--ai-border-strong) 65%, transparent 65%, transparent 78%, var(--ai-border-strong) 78%);
+  opacity: 0.75;
 }
 
 .wiz-resize-se:hover {
@@ -971,37 +1030,45 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 
 .wiz-header {
   padding: 16px 20px 12px;
-  border-bottom: 1px solid #2d3154;
+  border-bottom: 1px solid var(--ai-border);
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  background: #1d1f38;
-}
-
-.wiz-header h2 {
-  margin: 0 0 8px;
-  font-size: 17px;
-  color: #ffffff;
+  background: var(--ai-bg-panel);
 }
 
 .wiz-steps {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  font-size: 11px;
-  color: #7c85ab;
+  font-size: 12px;
+  color: var(--ai-ink-muted);
 }
 
-.wiz-steps span.active { color: #8ab4ff; font-weight: 700; }
-.wiz-steps span.done { color: #6ee7b7; }
+.wiz-steps span.active {
+  color: var(--ai-accent-ink);
+  font-weight: 600;
+}
+
+.wiz-steps span.done {
+  color: var(--ai-success-ink);
+}
 
 .wiz-close {
   background: none;
   border: none;
-  color: #9ba4cc;
-  font-size: 22px;
+  color: var(--ai-ink-muted);
+  padding: 4px;
+  border-radius: var(--ai-r-sm);
   cursor: pointer;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wiz-close:hover {
+  color: var(--ai-ink);
+  background: var(--ai-bg-elevated);
 }
 
 .wiz-body {
@@ -1051,22 +1118,28 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .wiz-muted,
 .wiz-hint {
   margin: 0;
-  font-size: 12px;
-  color: #a1abd2;
+  font-size: 13px;
+  color: var(--ai-ink-muted);
   line-height: 1.5;
 }
 
+.wiz-desc strong,
+.wiz-hint strong {
+  color: var(--ai-ink-secondary);
+}
+
 .ha-ai-callout {
-  background: #17342b;
-  border: 1px solid #2c6d56;
-  border-radius: 8px;
+  background: var(--ai-success-bg);
+  border: 1px solid var(--ai-success-border);
+  border-radius: var(--ai-r-md);
   padding: 10px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  font-size: 12px;
-  color: #c3fae0;
+  font-size: 13px;
+  color: var(--ai-success-ink);
+  flex-wrap: wrap;
 }
 
 .area-grid {
@@ -1076,20 +1149,31 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .area-chip {
-  background: #232645;
-  border: 1px solid #3a4070;
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 12px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-sm);
+  padding: 6px 11px;
+  font-size: 13px;
+  color: var(--ai-ink-secondary);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   cursor: pointer;
 }
 
+.area-chip:hover {
+  background: var(--ai-bg-elevated);
+  border-color: var(--ai-border-strong);
+}
+
+.area-chip input[type='checkbox'] {
+  accent-color: var(--ai-accent);
+}
+
 .topo-summary {
-  font-size: 12px;
-  color: #8ab4ff;
+  font-size: 13px;
+  color: var(--ai-accent-ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .mode-tabs {
@@ -1099,20 +1183,30 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .mode-tabs button {
-  background: #222542;
-  border: 1px solid #3b4070;
-  color: #b4bee6;
-  border-radius: 6px;
-  padding: 7px 12px;
-  font-size: 12px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
+  border-radius: var(--ai-r-sm);
+  padding: 8px 13px;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.mode-tabs button:hover {
+  background: var(--ai-bg-elevated);
+  color: var(--ai-ink);
 }
 
 .mode-tabs button.active {
-  background: #334cb0;
-  border-color: #6985ff;
-  color: #ffffff;
+  background: var(--ai-accent-soft);
+  border-color: var(--ai-accent-hover);
+  color: var(--ai-ink);
+  font-weight: 600;
 }
 
 .mode-panel {
@@ -1122,23 +1216,30 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #9ba6cf;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ai-ink-secondary);
 }
 
 .wiz-textarea,
 .wiz-input,
 .wiz-select {
-  background: #101226;
-  border: 1px solid #383e6a;
-  border-radius: 6px;
-  color: #e6ebff;
+  background: var(--ai-bg-input);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-sm);
+  color: var(--ai-ink);
   padding: 9px 11px;
   font-size: 13px;
-  font-family: system-ui, sans-serif;
+  font-family: var(--ai-font-sans);
   width: 100%;
   box-sizing: border-box;
+  line-height: 1.5;
+}
+
+.wiz-textarea:focus,
+.wiz-input:focus {
+  outline: none;
+  border-color: var(--ai-accent-hover);
 }
 
 .voice-row {
@@ -1146,13 +1247,15 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .img-mode-radios {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ai-ink-secondary);
 }
 
 .img-mode-radios label {
@@ -1162,15 +1265,25 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
   cursor: pointer;
 }
 
+.img-mode-radios input[type='radio'] {
+  accent-color: var(--ai-accent);
+}
+
 .upload-zone {
-  border: 1px dashed #4e5a96;
-  background: #131630;
-  border-radius: 8px;
-  padding: 16px;
+  border: 1px dashed var(--ai-border-strong);
+  background: var(--ai-bg-panel);
+  border-radius: var(--ai-r-md);
+  padding: 18px;
   text-align: center;
-  font-size: 12px;
-  color: #a9b7e8;
+  font-size: 13px;
+  color: var(--ai-ink-secondary);
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.upload-zone:hover {
+  border-color: var(--ai-accent-hover);
+  background: var(--ai-bg-elevated);
 }
 
 .upload-zone input {
@@ -1180,18 +1293,18 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 .img-thumb {
   max-height: 150px;
   object-fit: contain;
-  border-radius: 6px;
-  border: 1px solid #313863;
-  background: #0d0f20;
+  border-radius: var(--ai-r-sm);
+  border: 1px solid var(--ai-border);
+  background: var(--ai-bg-canvas);
 }
 
 .warn-list {
-  background: #2b2416;
-  border: 1px solid #7d6229;
-  border-radius: 6px;
-  padding: 8px 12px;
-  font-size: 11px;
-  color: #fde68a;
+  background: var(--ai-warn-bg);
+  border: 1px solid var(--ai-warn-border);
+  border-radius: var(--ai-r-sm);
+  padding: 9px 12px;
+  font-size: 12px;
+  color: var(--ai-warn-ink);
 }
 
 .warn-list ul {
@@ -1220,34 +1333,37 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .ha-live-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: #2b2416;
-  border: 1px solid #7d6229;
-  color: #fde68a;
+  background: var(--ai-warn-bg);
+  border: 1px solid var(--ai-warn-border);
+  color: var(--ai-warn-ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .ha-live-badge--live {
-  background: #143628;
-  border-color: #2c7a5b;
-  color: #86efac;
+  background: var(--ai-success-bg);
+  border-color: var(--ai-success-border);
+  color: var(--ai-success-ink);
 }
 
 .ha-refresh-btn {
-  background: #222542;
-  border: 1px solid #3c4270;
-  color: #c7d4ff;
+  background: var(--ai-bg-elevated);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-secondary);
   border-radius: 4px;
-  padding: 2px 7px;
-  font-size: 12px;
+  padding: 4px 7px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .ha-refresh-btn:hover:not(:disabled) {
-  background: #2e345c;
-  color: #ffffff;
+  background: var(--ai-bg-hover);
+  color: var(--ai-ink);
 }
 
 .binding-list {
@@ -1260,13 +1376,13 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .binding-card {
-  background: #1d2038;
-  border: 1px solid #323862;
-  border-radius: 7px;
-  padding: 9px 10px;
+  background: var(--ai-bg-panel);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--ai-r-md);
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .binding-card__head {
@@ -1277,48 +1393,55 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .binding-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: #eef2ff;
+  color: var(--ai-ink);
 }
 
 .binding-type {
   font-size: 11px;
-  color: #9cb0df;
+  color: var(--ai-ink-muted);
   white-space: nowrap;
 }
 
 .binding-sub {
   display: grid;
-  grid-template-columns: 82px minmax(0, 1fr);
+  grid-template-columns: 92px minmax(0, 1fr);
   gap: 6px;
   align-items: center;
 }
 
 .binding-sub__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
-  color: #a6b4db;
+  color: var(--ai-ink-muted);
 }
 
 .replace-opt {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
-  color: #c7d1f5;
+  font-size: 13px;
+  color: var(--ai-ink-secondary);
   cursor: pointer;
 }
 
+.replace-opt input[type='checkbox'] {
+  accent-color: var(--ai-accent);
+}
+
 .apply-success {
-  background: #163329;
-  border: 1px solid #2b6b54;
-  border-radius: 8px;
+  background: var(--ai-success-bg);
+  border: 1px solid var(--ai-success-border);
+  border-radius: var(--ai-r-md);
   padding: 14px 16px;
 }
 
 .apply-success h3 {
   margin: 0 0 6px;
-  color: #86efac;
+  color: var(--ai-success-ink);
   font-size: 15px;
 }
 
@@ -1331,18 +1454,61 @@ async function handleBannerAction(actionId: AiRecoveryActionId) {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 8px 16px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--ai-r-sm);
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  border: none;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
 }
 
-.btn--primary { background: #3a5fff; color: #fff; }
-.btn--primary:hover:not(:disabled) { background: #5273ff; }
-.btn--secondary { background: #26294a; color: #ccd4f5; border: 1px solid #41487a; }
-.btn--success { background: #2e8b57; color: #fff; }
-.btn--success:hover { background: #37a165; }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:focus-visible,
+.wiz-icon-btn:focus-visible,
+.wiz-close:focus-visible,
+.mode-tabs button:focus-visible,
+.ha-refresh-btn:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 2px;
+}
+
+.btn--primary {
+  background: var(--ai-accent);
+  color: #ffffff;
+}
+
+.btn--primary:hover:not(:disabled) {
+  background: var(--ai-accent-hover);
+}
+
+.btn--secondary {
+  background: var(--ai-bg-elevated);
+  color: var(--ai-ink);
+  border-color: var(--ai-border-strong);
+}
+
+.btn--secondary:hover:not(:disabled) {
+  background: var(--ai-bg-hover);
+}
+
+.btn--success {
+  background: var(--ai-success-hover);
+  color: #ffffff;
+}
+
+.btn--success:hover:not(:disabled) {
+  background: var(--ai-success);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 </style>

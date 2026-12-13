@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
 import type { AiRecoveryActionId, AiUiError } from '@/ai/errors'
+import ProviderIcon from './ProviderIcon.vue'
 
 const props = defineProps<{
   error: AiUiError
@@ -52,7 +53,9 @@ onUnmounted(clearTimer)
         <strong class="ai-err__title">{{ error.title }}</strong>
         <span class="ai-err__code">{{ error.code }}</span>
       </div>
-      <button type="button" class="ai-err__close" aria-label="Dismiss" @click="emit('dismiss')">×</button>
+      <button type="button" class="ai-err__close" aria-label="Dismiss" @click="emit('dismiss')">
+        <ProviderIcon name="close" :size="15" />
+      </button>
     </div>
 
     <p class="ai-err__msg">{{ error.message }}</p>
@@ -93,18 +96,18 @@ onUnmounted(clearTimer)
 
 <style scoped>
 .ai-err {
-  border-radius: 8px;
+  border-radius: var(--ai-r-md);
   padding: 12px 14px;
-  font-family: system-ui, sans-serif;
+  font-family: var(--ai-font-sans);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .ai-err--danger {
-  background: #33131f;
-  border: 1px solid #9f3352;
-  color: #fecdd3;
+  background: #26131a;
+  border: 1px solid var(--ai-danger-border);
+  color: var(--ai-danger-ink);
 }
 
 .ai-err--danger .ai-err__title {
@@ -118,16 +121,14 @@ onUnmounted(clearTimer)
 .ai-err--danger .ai-err__code {
   color: #ffe4e6;
   background: rgba(0, 0, 0, 0.35);
-  opacity: 1;
 }
 
 .ai-err--danger .ai-err__toggle {
-  color: #fda4af;
-  opacity: 1;
+  color: var(--ai-danger-ink);
 }
 
 .ai-err--danger .ai-err__toggle:hover {
-  color: #fecdd3;
+  color: #ffe4e6;
 }
 
 .ai-err--danger .ai-err__close,
@@ -136,9 +137,9 @@ onUnmounted(clearTimer)
 }
 
 .ai-err--warn {
-  background: #2e2412;
-  border: 1px solid #a17c2f;
-  color: #fde68a;
+  background: #241d11;
+  border: 1px solid var(--ai-warn-border);
+  color: var(--ai-warn-ink);
 }
 
 .ai-err--warn .ai-err__title {
@@ -146,8 +147,7 @@ onUnmounted(clearTimer)
 }
 
 .ai-err--warn .ai-err__toggle {
-  color: #fcd34d;
-  opacity: 1;
+  color: var(--ai-warn-ink);
 }
 
 .ai-err__top {
@@ -169,22 +169,24 @@ onUnmounted(clearTimer)
 }
 
 .ai-err__code {
-  font-family: 'Menlo', 'Consolas', monospace;
-  font-size: 10px;
+  font-family: var(--ai-font-mono);
+  font-size: 11px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.25);
-  opacity: 0.85;
+  background: rgba(0, 0, 0, 0.28);
 }
 
 .ai-err__close {
   background: none;
   border: none;
   color: inherit;
-  font-size: 18px;
-  line-height: 1;
+  padding: 2px;
+  border-radius: 4px;
   cursor: pointer;
-  opacity: 0.75;
+  opacity: 0.78;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .ai-err__close:hover {
@@ -193,16 +195,16 @@ onUnmounted(clearTimer)
 
 .ai-err__msg {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
 .ai-err__warnings {
   margin: 0;
   padding-left: 18px;
-  font-size: 11px;
-  line-height: 1.4;
-  opacity: 0.92;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: 0.94;
 }
 
 .ai-err__actions {
@@ -214,14 +216,15 @@ onUnmounted(clearTimer)
 }
 
 .ai-err__btn {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
   color: #fff1f2;
-  border-radius: 5px;
-  padding: 5px 11px;
+  border-radius: var(--ai-r-sm);
+  padding: 6px 12px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.14s ease, transform 0.08s ease;
 }
 
 .ai-err--warn .ai-err__btn:not(.ai-err__btn--primary) {
@@ -229,7 +232,18 @@ onUnmounted(clearTimer)
 }
 
 .ai-err__btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.ai-err__btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ai-err__btn:focus-visible,
+.ai-err__toggle:focus-visible,
+.ai-err__close:focus-visible {
+  outline: 2px solid var(--ai-accent-hover);
+  outline-offset: 2px;
 }
 
 .ai-err__btn:disabled {
@@ -238,20 +252,20 @@ onUnmounted(clearTimer)
 }
 
 .ai-err__btn--primary {
-  background: #3a5fff;
-  border-color: #5b7bff;
+  background: var(--ai-accent);
+  border-color: var(--ai-accent-hover);
   color: #ffffff;
 }
 
 .ai-err__btn--primary:hover:not(:disabled) {
-  background: #4e70ff;
+  background: var(--ai-accent-hover);
 }
 
 .ai-err__toggle {
   background: none;
   border: none;
-  color: #fda4af;
-  font-size: 11px;
+  color: var(--ai-danger-ink);
+  font-size: 12px;
   font-weight: 500;
   text-decoration: underline;
   cursor: pointer;
@@ -260,9 +274,10 @@ onUnmounted(clearTimer)
 
 .ai-err__detail pre {
   margin: 4px 0 0;
-  padding: 8px;
-  background: rgba(0, 0, 0, 0.35);
-  border-radius: 4px;
+  padding: 9px;
+  background: rgba(0, 0, 0, 0.38);
+  border-radius: var(--ai-r-sm);
+  font-family: var(--ai-font-mono);
   font-size: 11px;
   max-height: 140px;
   overflow: auto;
