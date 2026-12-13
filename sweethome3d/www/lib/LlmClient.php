@@ -520,12 +520,32 @@ class LlmClient
 
     /**
      * Pick the automatic default model from a provider's `/models` list.
+     * - anthropic: prefer the newest `claude-sonnet-*` model (Anthropic returns newest first),
+     *   then `claude-haiku-*`, else first listed model, or 'claude-sonnet-4-6' fallback when list is empty.
      * - opencode_go: prefer a Qwen/GLM flash model if present, else any Qwen/GLM model, else first available.
      * - opencode: first available chat model, or 'gpt-5.4-mini' fallback when list is empty.
      * - others: first available chat model.
      */
     public static function pickAutoModel(string $provider, array $models): string
     {
+        if ($provider === 'anthropic') {
+            foreach ($models as $m) {
+                $id = trim((string)($m['id'] ?? ''));
+                if ($id !== '' && str_contains(strtolower($id), 'claude-sonnet')) {
+                    return $id;
+                }
+            }
+            foreach ($models as $m) {
+                $id = trim((string)($m['id'] ?? ''));
+                if ($id !== '' && str_contains(strtolower($id), 'claude-haiku')) {
+                    return $id;
+                }
+            }
+            if (!empty($models[0]['id'])) {
+                return trim((string)$models[0]['id']);
+            }
+            return 'claude-sonnet-4-6';
+        }
         if ($provider === 'opencode_go') {
             foreach ($models as $m) {
                 $id = trim((string)($m['id'] ?? ''));
@@ -693,9 +713,9 @@ class LlmClient
             // Anthropic older keys or some custom proxies may not expose GET /models
             if ($ep['adapter'] === 'anthropic' && $e->httpStatus === 404) {
                 return self::filterChatModels([
-                    ['id' => 'claude-sonnet-4-5', 'name' => 'Claude Sonnet 4.5', 'vision' => true],
-                    ['id' => 'claude-haiku-4-5', 'name' => 'Claude Haiku 4.5', 'vision' => true],
-                    ['id' => 'claude-opus-4-1', 'name' => 'Claude Opus 4.1', 'vision' => true],
+                    ['id' => 'claude-sonnet-4-6', 'name' => 'Claude Sonnet 4.6', 'vision' => true],
+                    ['id' => 'claude-haiku-4-5-20251001', 'name' => 'Claude Haiku 4.5', 'vision' => true],
+                    ['id' => 'claude-opus-4-6', 'name' => 'Claude Opus 4.6', 'vision' => true],
                 ]);
             }
             throw $e;

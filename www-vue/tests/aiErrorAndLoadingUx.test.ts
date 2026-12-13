@@ -330,5 +330,23 @@ describe('AI Error Taxonomy, Model Noise Filtering & Automatic-by-Default UX', (
     })
     expect(anthropicOverloaded.code).toBe('RATE_LIMITED')
     expect(anthropicOverloaded.retryable).toBe(true)
+
+    const anthAutoLive = resolveEffectiveModel({
+      provider: 'anthropic',
+      configuredModel: '',
+      availableModels: [
+        { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', vision: true },
+        { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', vision: true },
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', vision: true },
+      ],
+    })
+    expect(anthAutoLive.modelId).toBe('claude-sonnet-5-5')
+
+    const anthAutoFallback = resolveEffectiveModel({
+      provider: 'anthropic',
+      configuredModel: '',
+      availableModels: [],
+    })
+    expect(anthAutoFallback.modelId).toBe('claude-sonnet-4-6')
   })
 })

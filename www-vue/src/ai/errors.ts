@@ -139,15 +139,22 @@ export function filterChatModels(models: ModelOption[]): ModelOption[] {
 const PROVIDER_AUTO_DEFAULTS: Record<string, string> = {
   openrouter: 'openrouter/auto',
   openai: 'gpt-4.1-mini',
-  anthropic: 'claude-sonnet-4-5',
   gemini: 'gemini-flash-latest',
 }
 
 /**
  * Pick an automatic model from `/models` for dynamic-default providers
- * (`opencode_go`, `opencode`, `ollama`, `openai_compatible`).
+ * (`anthropic`, `opencode_go`, `opencode`, `ollama`, `openai_compatible`).
  */
 export function pickAutomaticModelId(provider: string, availableModels: ModelOption[] = []): string {
+  if (provider === 'anthropic') {
+    const sonnet = availableModels.find((m) => m.id.toLowerCase().includes('claude-sonnet'))
+    if (sonnet) return sonnet.id
+    const haiku = availableModels.find((m) => m.id.toLowerCase().includes('claude-haiku'))
+    if (haiku) return haiku.id
+    if (availableModels[0]?.id) return availableModels[0].id
+    return 'claude-sonnet-4-6'
+  }
   if (provider === 'opencode_go') {
     const deepseekFlash = availableModels.find((m) => {
       const l = m.id.toLowerCase()

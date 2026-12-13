@@ -304,6 +304,21 @@ try {
         $ids = array_column($filtered, 'id');
         assertSame(['gpt-4o', 'gemini-2.5-flash', 'claude-sonnet-4'], $ids, 'filters non-chat noise models and strips models/ prefix');
 
+        assertSame(
+            'claude-sonnet-5-5',
+            LlmClient::pickAutoModel('anthropic', [
+                ['id' => 'claude-haiku-5-5'],
+                ['id' => 'claude-sonnet-5-5'],
+                ['id' => 'claude-sonnet-4-6'],
+            ]),
+            'Anthropic auto-model picks newest listed claude-sonnet-*'
+        );
+        assertSame(
+            'claude-sonnet-4-6',
+            LlmClient::pickAutoModel('anthropic', []),
+            'Anthropic auto-model falls back to claude-sonnet-4-6 when list is empty'
+        );
+
         // Schema & Anthropic normalization tests
         $strictSchema = [
             'type' => 'object',

@@ -30,8 +30,8 @@ interface ProviderTile {
 
 const PRIMARY_CLOUD_PROVIDERS: ProviderTile[] = [
   { id: 'openrouter', name: 'OpenRouter', subtitle: 'Multi-model router', requiresKey: true },
-  { id: 'gemini', name: 'Google Gemini', subtitle: 'Gemini 2.5 Flash & Pro', requiresKey: true },
-  { id: 'anthropic', name: 'Anthropic Claude', subtitle: 'Claude 4.5 Sonnet & Opus', requiresKey: true },
+  { id: 'gemini', name: 'Google Gemini', subtitle: 'Gemini Flash & Pro', requiresKey: true },
+  { id: 'anthropic', name: 'Anthropic Claude', subtitle: 'Claude Sonnet & Opus', requiresKey: true },
   { id: 'openai', name: 'OpenAI', subtitle: 'GPT-4.1 & GPT-5', requiresKey: true },
 ]
 
@@ -46,16 +46,19 @@ const SECONDARY_PROVIDERS: ProviderTile[] = [
 
 const CURATED_MODEL_PREFIXES = [
   'openrouter/auto',
-  'anthropic/claude-sonnet-4',
+  'anthropic/claude-sonnet',
   'anthropic/claude-3.7',
   'google/gemini-2.5-flash',
   'google/gemini-2.5-pro',
   'openai/gpt-4.1',
   'openai/gpt-4o',
   'deepseek/deepseek',
+  'gemini-flash-latest',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
-  'claude-sonnet-4-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-haiku-5',
   'claude-haiku-4-5',
   'gpt-4.1-mini',
 ]

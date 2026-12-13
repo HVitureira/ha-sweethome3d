@@ -799,7 +799,7 @@ describe('devAiMiddleware live HTTP parity tests', () => {
           provider: 'anthropic',
           baseUrl: upstreamBase,
           apiKey: 'sk-ant-test',
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-4-6',
         }),
       })
       const anthModels = await (
@@ -809,7 +809,7 @@ describe('devAiMiddleware live HTTP parity tests', () => {
           body: JSON.stringify({ action: 'models' }),
         })
       ).json()
-      expect(anthModels.models.some((m: any) => m.id === 'claude-sonnet-4-5')).toBe(true)
+      expect(anthModels.models.some((m: any) => m.id === 'claude-sonnet-4-6')).toBe(true)
 
       const anthSpecStream = await (
         await fetch(`${baseUrl}/llmStream.php`, {

@@ -34,7 +34,7 @@ const PRESETS = [
   { id: 'home_assistant', label: 'Home Assistant AI (ai_task)', adapter: 'home_assistant', defaultBaseUrl: '', defaultModel: '', autoModelLabel: 'Automatic (first ai_task.* entity)', requiresKey: false, supportsCustomBaseUrl: false, supportsVision: false, supportsModelListing: true },
   { id: 'openrouter', label: 'OpenRouter', adapter: 'openai_compat', defaultBaseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openrouter/auto', autoModelLabel: 'Automatic (openrouter/auto)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'openai', label: 'OpenAI', adapter: 'openai_compat', defaultBaseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4.1-mini', autoModelLabel: 'Automatic (gpt-4.1-mini)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
-  { id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', defaultBaseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-5', autoModelLabel: 'Automatic (claude-sonnet-4-5)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
+  { id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', defaultBaseUrl: 'https://api.anthropic.com/v1', defaultModel: '', autoModelLabel: 'Automatic (latest Claude Sonnet)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'gemini', label: 'Google Gemini', adapter: 'openai_compat', defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-flash-latest', autoModelLabel: 'Automatic (gemini-flash-latest)', requiresKey: true, supportsCustomBaseUrl: false, supportsVision: true, supportsModelListing: true },
   { id: 'opencode', label: 'OpenCode Zen', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
   { id: 'opencode_go', label: 'OpenCode Go (Subscription)', adapter: 'openai_compat', defaultBaseUrl: 'https://opencode.ai/zen/go/v1', defaultModel: '', autoModelLabel: 'Automatic (first available model)', requiresKey: true, supportsCustomBaseUrl: true, supportsVision: true, supportsModelListing: true },
@@ -309,6 +309,14 @@ function getKeyLookupProviders(provider: string): string[] {
 }
 
 export function pickAutoModel(provider: string, models: Array<{ id: string }>): string {
+  if (provider === 'anthropic') {
+    const sonnet = models.find((m) => m.id.toLowerCase().includes('claude-sonnet'))
+    if (sonnet) return sonnet.id
+    const haiku = models.find((m) => m.id.toLowerCase().includes('claude-haiku'))
+    if (haiku) return haiku.id
+    if (models[0]?.id) return models[0].id
+    return 'claude-sonnet-4-6'
+  }
   if (provider === 'opencode_go') {
     const deepseekFlash = models.find((m) => {
       const l = m.id.toLowerCase()
@@ -974,9 +982,9 @@ export function createDevAiMiddleware(
             if (!resp.ok) {
               if (preset.adapter === 'anthropic' && resp.status === 404) {
                 models = [
-                  { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', vision: true, free: false },
-                  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', vision: true, free: false },
-                  { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', vision: true, free: false },
+                  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', vision: true, free: false },
+                  { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', vision: true, free: false },
+                  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', vision: true, free: false },
                 ]
               } else {
                 const errText = await resp.text()
