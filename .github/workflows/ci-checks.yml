@@ -115,9 +115,14 @@ jobs:
 
       - name: Validate Nginx, PHP-FPM config & live HTTP ingress/security endpoints
         run: |
-          docker run --rm --entrypoint "" hasweethome3d:ci-test nginx -t
-          docker run --rm --entrypoint "" hasweethome3d:ci-test php-fpm82 -t
-          docker run --rm --entrypoint "" hasweethome3d:ci-test grep -qE '^clear_env[[:space:]]*=[[:space:]]*no' /etc/php82/php-fpm.conf
+          fail_smoke() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          docker run --rm --entrypoint "" hasweethome3d:ci-test nginx -t || fail_smoke "nginx -t failed"
+          docker run --rm --entrypoint "" hasweethome3d:ci-test php-fpm82 -t || fail_smoke "php-fpm82 -t failed"
+          docker run --rm --entrypoint "" hasweethome3d:ci-test grep -qE '^clear_env[[:space:]]*=[[:space:]]*no' /etc/php82/php-fpm.conf || fail_smoke "clear_env = no missing in php-fpm.conf"
 
           TMP_DATA="$(mktemp -d)"
           chmod 755 "${TMP_DATA}"
@@ -134,23 +139,25 @@ jobs:
 
           INDEX_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/index.html)"
           echo "GET /index.html -> HTTP ${INDEX_CODE}"
-          test "${INDEX_CODE}" -eq 200
+          test "${INDEX_CODE}" -eq 200 || fail_smoke "GET /index.html returned HTTP ${INDEX_CODE}"
 
-          CFG_BODY="$(curl -fsS http://127.0.0.1:18099/llmConfig.php)"
+          CFG_BODY="$(curl -fsS http://127.0.0.1:18099/llmConfig.php)" || fail_smoke "GET /llmConfig.php failed"
           echo "GET /llmConfig.php -> ${CFG_BODY}"
-          echo "${CFG_BODY}" | python3 -c "import sys, json; d = json.load(sys.stdin); assert d.get('ok') is True and 'provider' in d.get('config', {}) and 'apiKey' not in d and 'apiKey' not in d['config']"
+          echo "${CFG_BODY}" | python3 -c "import sys, json; d = json.load(sys.stdin); assert d.get('ok') is True and 'provider' in d.get('config', {}) and 'apiKey' not in d and 'apiKey' not in d['config']" || fail_smoke "GET /llmConfig.php JSON assertion failed"
 
           LIB_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/lib/LlmClient.php)"
           echo "GET /lib/LlmClient.php -> HTTP ${LIB_CODE}"
-          test "${LIB_CODE}" -eq 403
+          test "${LIB_CODE}" -eq 403 || fail_smoke "GET /lib/LlmClient.php returned HTTP ${LIB_CODE} (expected 403)"
 
-          UNITY_HTML="$(curl -fsS http://127.0.0.1:18099/unity-visualizer/index.html)"
-          echo "${UNITY_HTML}" | grep -q 'unity-build\.loader\.js'
+          UNITY_CODE="$(curl -s -o /tmp/unity.html -w '%{http_code}' http://127.0.0.1:18099/unity-visualizer/index.html)"
+          test "${UNITY_CODE}" -eq 200 || fail_smoke "GET /unity-visualizer/index.html returned HTTP ${UNITY_CODE}"
+          grep -q 'unity-build\.loader\.js' /tmp/unity.html || fail_smoke "GET /unity-visualizer/index.html missing unity-build.loader.js"
           echo "GET /unity-visualizer/index.html -> OK (unity-build.loader.js present)"
 
-          WASM_HEADERS="$(curl -fsSI -H 'Accept-Encoding: br' http://127.0.0.1:18099/unity-visualizer/Build/unity-build.wasm.br)"
-          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:[[:space:]]*br'
-          echo "${WASM_HEADERS}" | grep -qi '^content-type:[[:space:]]*application/wasm'
+          WASM_HEADERS="$(curl -sSI -H 'Accept-Encoding: br' http://127.0.0.1:18099/unity-visualizer/Build/unity-build.wasm.br)"
+          WASM_STATUS="$(printf '%s\n' "${WASM_HEADERS}" | head -n 1 | tr -d '\r')"
+          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:[[:space:]]*br' || fail_smoke "HEAD /unity-visualizer/Build/unity-build.wasm.br missing Content-Encoding: br (${WASM_STATUS})"
+          echo "${WASM_HEADERS}" | grep -qi '^content-type:[[:space:]]*application/wasm' || fail_smoke "HEAD /unity-visualizer/Build/unity-build.wasm.br missing Content-Type: application/wasm (${WASM_STATUS})"
           echo "HEAD /unity-visualizer/Build/unity-build.wasm.br -> OK (Content-Encoding: br, application/wasm)"
 
   ci-gate:
