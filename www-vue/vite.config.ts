@@ -82,6 +82,30 @@ export default defineConfig({
             return
           }
 
+          // --- ha-config.json: serve local HA credentials from gitignored test-config.local in dev ---
+          if (urlPath === '/ha-config.json') {
+            let addr = ''
+            let token = ''
+            let useSSL = true
+            try {
+              const localOptsPath = path.resolve(__dirname, '../test-config.local')
+              const opts = JSON.parse(fs.readFileSync(localOptsPath, 'utf-8'))
+              addr = opts.homeassistant_address || ''
+              token = opts.homeassistant_token || ''
+              if (opts.use_ssl !== undefined) useSSL = Boolean(opts.use_ssl)
+            } catch { /* no test-config.local */ }
+            if (addr && token) {
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({
+                homeAssistantAddress: addr,
+                homeAssistantAccessToken: token,
+                useSSL,
+                source: 'addon-options',
+              }))
+              return
+            }
+          }
+
           // --- haApiProxy.php: proxy to real HA instance for dev ---
           // Frontend sends HA credentials via headers (from settingsStore/localStorage).
           // Falls back to test-data/ha-config.json if headers are missing.
@@ -175,7 +199,9 @@ export default defineConfig({
 
           if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return next()
 
-          const ext = path.extname(filePath).toLowerCase()
+          const isBrotli = filePath.toLowerCase().endsWith('.br')
+          const innerPath = isBrotli ? filePath.slice(0, -3) : filePath
+          const ext = path.extname(innerPath).toLowerCase()
           const mimeMap: Record<string, string> = {
             '.html': 'text/html',
             '.js':   'application/javascript',
@@ -188,7 +214,7 @@ export default defineConfig({
           }
           res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream')
           // Unity WebGL uses Brotli pre-compressed files (.wasm.br, .js.br, .data.br)
-          if (ext === '.br') res.setHeader('Content-Encoding', 'br')
+          if (isBrotli) res.setHeader('Content-Encoding', 'br')
           fs.createReadStream(filePath).pipe(res)
         })
       },
