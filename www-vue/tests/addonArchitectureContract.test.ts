@@ -52,12 +52,14 @@ describe('HASweetHome3D add-on architectural invariants contract', () => {
     expect(dockerfile).not.toContain('php82-xml')
   })
 
-  it('hardens nginx.conf (blocks /lib/*.php with 403, streams llmStream.php, no :8100 MCP server)', () => {
+  it('hardens nginx.conf (blocks /lib/*.php with 403, streams llmStream.php, serves /unity-visualizer/ without alias+try_files bug, no :8100 MCP server)', () => {
     const nginxConf = fs.readFileSync(path.join(addonRoot, 'rootfs/etc/nginx/nginx.conf'), 'utf-8')
     expect(nginxConf).toContain('listen 8099 default_server;')
     expect(nginxConf).toMatch(/location\s+~\s+\^\/lib\/.*\\\.php\$\s*\{[\s\S]*?return\s+403;/)
     expect(nginxConf).toContain('location = /llmStream.php')
     expect(nginxConf).toContain('fastcgi_buffering off;')
+    expect(nginxConf).not.toContain('alias /var/www/html/unity-visualizer/;')
+    expect(nginxConf).toMatch(/location\s+~\*\s+\\\.wasm\\\.br\$\s*\{[\s\S]*?types\s*\{\}[\s\S]*?default_type\s+application\/wasm;[\s\S]*?add_header\s+Content-Encoding\s+br\s+always;/)
     expect(nginxConf).not.toContain('listen 8100')
     expect(nginxConf).not.toContain('/mcp.php')
     expect(nginxConf).not.toContain('/llms.txt')

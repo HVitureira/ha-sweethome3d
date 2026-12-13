@@ -1104,7 +1104,7 @@ export function createDevAiMiddleware(
                 const mJson = (await mResp.json()) as Record<string, any>
                 const rawList = (mJson.data || mJson.models || []) as Array<Record<string, any>>
                 const chatModels = rawList
-                  .map((m) => ({ id: String(m.id || m.name || '') }))
+                  .map((m) => ({ id: normalizeModelId(String(m.id || m.name || '')) }))
                   .filter((m) => m.id && !NOISE_PATTERNS.some((p) => m.id.toLowerCase().includes(p)))
                 model = pickAutoModel(eff.provider, chatModels)
               } else {
@@ -1203,9 +1203,16 @@ export function createDevAiMiddleware(
               res.end()
               return
             }
-            content = ((json.content || []) as Array<Record<string, any>>)
-              .map((b) => (b.type === 'text' ? String(b.text ?? '') : b.type === 'tool_use' ? JSON.stringify(b.input) : ''))
-              .join('')
+            let textContent = ''
+            let toolJson = ''
+            for (const b of (json.content || []) as Array<Record<string, any>>) {
+              if (b.type === 'text' && typeof b.text === 'string') {
+                textContent += b.text
+              } else if (b.type === 'tool_use' && b.input !== undefined) {
+                toolJson += JSON.stringify(b.input)
+              }
+            }
+            content = toolJson || textContent
             if (json.usage && typeof json.usage === 'object') {
               usage = {
                 ...json.usage,
@@ -1264,14 +1271,19 @@ export function createDevAiMiddleware(
                 !['AUTH_INVALID', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'VISION_UNSUPPORTED'].includes(
                   classified.code,
                 ) &&
-                (lowerDetail.includes('response_format') ||
+                ((tier === 1 && eff.provider === 'gemini') ||
+                  lowerDetail.includes('response_format') ||
                   lowerDetail.includes('json_schema') ||
                   lowerDetail.includes('json_object') ||
                   lowerDetail.includes('structured') ||
                   lowerDetail.includes('response_schema') ||
+                  lowerDetail.includes('generation_config') ||
+                  lowerDetail.includes('invalid json payload') ||
+                  lowerDetail.includes('schema') ||
                   lowerDetail.includes('properties: should be non-empty') ||
                   lowerDetail.includes('invalid_argument') ||
-                  lowerDetail.includes('additionalproperties'))
+                  lowerDetail.includes('additionalproperties') ||
+                  lowerDetail.includes('nullable'))
               if (tier < 3 && isFormatReject) continue
               emit('error', { ...classified, apiKeySource: eff.apiKeySource, provider: eff.provider })
               res.end()

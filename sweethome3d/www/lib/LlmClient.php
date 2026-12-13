@@ -1030,14 +1030,19 @@ class LlmClient
                 $lowerMsg = strtolower($e->detail);
                 $isFormatReject = ($e->httpStatus === 400 || $e->httpStatus === 422)
                     && !in_array($e->errorCode, ['AUTH_INVALID', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'VISION_UNSUPPORTED'], true)
-                    && (str_contains($lowerMsg, 'response_format')
+                    && (($tier === 1 && $ep['provider'] === 'gemini')
+                        || str_contains($lowerMsg, 'response_format')
                         || str_contains($lowerMsg, 'json_schema')
                         || str_contains($lowerMsg, 'json_object')
                         || str_contains($lowerMsg, 'structured')
                         || str_contains($lowerMsg, 'response_schema')
+                        || str_contains($lowerMsg, 'generation_config')
+                        || str_contains($lowerMsg, 'invalid json payload')
+                        || str_contains($lowerMsg, 'schema')
                         || str_contains($lowerMsg, 'properties: should be non-empty')
                         || str_contains($lowerMsg, 'invalid_argument')
-                        || str_contains($lowerMsg, 'additionalproperties'));
+                        || str_contains($lowerMsg, 'additionalproperties')
+                        || str_contains($lowerMsg, 'nullable'));
                 if ($tier < 3 && $isFormatReject) {
                     continue;
                 }

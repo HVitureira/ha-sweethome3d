@@ -328,8 +328,10 @@ async function handleClearInAppKey() {
   try {
     aiStore.config = await deleteInAppLlmSecret(currentDraftProvider)
     draft.apiKey = ''
+    probeResult.value = null
     if (aiStore.config.provider === currentDraftProvider) {
       syncDraftFromStore()
+      probeResult.value = null
     }
   } catch (err) {
     errorBanner.value = err instanceof AiClientError

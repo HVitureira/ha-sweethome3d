@@ -847,4 +847,113 @@ describe('devAiMiddleware live HTTP parity tests', () => {
       await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
     }
   })
+
+  it('handles Anthropic mixed text+tool_use blocks without corrupting JSON and downgrades Gemini Tier 1 INVALID_ARGUMENT payload rejections', async () => {
+    const mockUpstream = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      await new Promise<void>((r) => req.on('end', () => r()))
+      const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}') as Record<string, any>
+      res.setHeader('Content-Type', 'application/json')
+
+      if (req.url === '/v1/messages') {
+        // Anthropic emits explanatory prose text alongside forced tool_use block
+        res.end(
+          JSON.stringify({
+            content: [
+              { type: 'text', text: 'Here is the requested patch:' },
+              { type: 'tool_use', id: 'toolu_mix', name: 'emit_home_authoring', input: { summary: 'mixed-ok', ops: [] } },
+            ],
+            usage: { input_tokens: 10, output_tokens: 12 },
+          }),
+        )
+        return
+      }
+
+      if (req.url === '/v1/chat/completions') {
+        if (parsedBody.response_format?.type === 'json_schema') {
+          res.statusCode = 400
+          res.end(
+            JSON.stringify([
+              {
+                error: {
+                  code: 400,
+                  message: "Invalid JSON payload received. Invalid value at 'generation_config': unsupported union type",
+                  status: 'INVALID_ARGUMENT',
+                },
+              },
+            ]),
+          )
+          return
+        }
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ name: 'Studio', rooms: [], walls: [], openings: [], items: [] }) } }],
+            usage: { prompt_tokens: 15, completion_tokens: 18, total_tokens: 33 },
+          }),
+        )
+        return
+      }
+
+      res.statusCode = 404
+      res.end('{}')
+    })
+
+    await new Promise<void>((resolve) => mockUpstream.listen(0, '127.0.0.1', () => resolve()))
+    const upstreamAddr = mockUpstream.address() as { port: number }
+    const upstreamBase = `http://127.0.0.1:${upstreamAddr.port}/v1`
+
+    try {
+      // 1. Anthropic mixed text + tool_use must emit valid event: json for tool payload
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'anthropic',
+          baseUrl: upstreamBase,
+          apiKey: 'sk-ant-mix',
+          model: 'claude-sonnet-4-5',
+        }),
+      })
+      const mixStream = await (
+        await fetch(`${baseUrl}/llmStream.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'patch' }],
+            responseSchema: HOME_PATCH_JSON_SCHEMA,
+          }),
+        })
+      ).text()
+      expect(mixStream).toContain('event: json\ndata: {"data":{"summary":"mixed-ok","ops":[]}}')
+
+      // 2. Gemini Tier 1 array-wrapped INVALID_ARGUMENT must cleanly downgrade to Tier 2 json_object
+      await fetch(`${baseUrl}/llmConfig.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          provider: 'gemini',
+          baseUrl: upstreamBase,
+          apiKey: 'AIza-downgrade',
+          model: 'gemini-2.5-flash',
+        }),
+      })
+      const gemDowngrade = await (
+        await fetch(`${baseUrl}/llmStream.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'build' }],
+            responseSchema: HOME_SPEC_JSON_SCHEMA,
+          }),
+        })
+      ).text()
+      expect(gemDowngrade).toContain('"tier":2')
+      expect(gemDowngrade).toContain('event: json\ndata: {"data":{"name":"Studio"')
+    } finally {
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()))
+    }
+  })
 })
