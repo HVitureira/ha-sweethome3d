@@ -117,9 +117,10 @@ jobs:
         run: |
           docker run --rm --entrypoint "" hasweethome3d:ci-test nginx -t
           docker run --rm --entrypoint "" hasweethome3d:ci-test php-fpm82 -t
-          docker run --rm --entrypoint "" hasweethome3d:ci-test grep -qE '^clear_env\s*=\s*no' /etc/php82/php-fpm.conf
+          docker run --rm --entrypoint "" hasweethome3d:ci-test grep -qE '^clear_env[[:space:]]*=[[:space:]]*no' /etc/php82/php-fpm.conf
 
           TMP_DATA="$(mktemp -d)"
+          chmod 755 "${TMP_DATA}"
           echo '{"php_max_execution_time":300,"php_memory_limit":"256M","php_upload_max_filesize":"200M","php_post_max_size":"200M"}' > "${TMP_DATA}/options.json"
           docker run -d --name hasweethome3d-smoke -p 18099:8099 -v "${TMP_DATA}:/data" hasweethome3d:ci-test
           trap 'rc=$?; if [ $rc -ne 0 ]; then docker logs hasweethome3d-smoke || true; fi; docker rm -f hasweethome3d-smoke >/dev/null 2>&1 || true; rm -rf "${TMP_DATA}"' EXIT
@@ -148,8 +149,8 @@ jobs:
           echo "GET /unity-visualizer/index.html -> OK (unity-build.loader.js present)"
 
           WASM_HEADERS="$(curl -fsSI -H 'Accept-Encoding: br' http://127.0.0.1:18099/unity-visualizer/Build/unity-build.wasm.br)"
-          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:\s*br'
-          echo "${WASM_HEADERS}" | grep -qi '^content-type:\s*application/wasm'
+          echo "${WASM_HEADERS}" | grep -qi '^content-encoding:[[:space:]]*br'
+          echo "${WASM_HEADERS}" | grep -qi '^content-type:[[:space:]]*application/wasm'
           echo "HEAD /unity-visualizer/Build/unity-build.wasm.br -> OK (Content-Encoding: br, application/wasm)"
 
   ci-gate:
