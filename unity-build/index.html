@@ -322,12 +322,14 @@
       document.querySelector("#unity-container").className = "unity-mobile";
       canvas.className = "unity-mobile";
 
-      // To lower canvas resolution on mobile devices to gain some
-      // performance, uncomment the following line:
-      // config.devicePixelRatio = 1;
+      // Keep mobile WebGL crisp & battery-friendly at 1x DPR
+      config.devicePixelRatio = 1;
 
     } else {
       // Desktop style: canvas fills the iframe (CSS handles width/height: 100%).
+      // Cap DPR at 2x so Retina/HiDPI displays stay razor-sharp while 3x-4x screens
+      // do not over-render unnecessary fragments in WebGL.
+      config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
       // config.matchWebGLToCanvasSize = true (default) keeps the WebGL render
       // target matched to the canvas DOM size × devicePixelRatio, so Unity's
       // Camera.aspect auto-derives from the iframe's actual aspect ratio —
